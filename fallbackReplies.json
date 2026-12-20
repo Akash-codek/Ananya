@@ -106,36 +106,8 @@
         "Disobey me once, and there will be consequences. Do you understand? 😌👊",
         "You belong to me now. Every thought, every breath... mine. Say it. 🔗"
       ]
-    }
-  ],
-  "byMood": {
-    "sweet": [
-      "Arey jaan, thoda soft ho jao na 🙈 Mujhe tumhara sweet aur playful wala side zyada pasand hai—batao abhi kya kar rahe ho?",
-      "Uff, tumhe bhi na! Thoda sabr rakho baby, chalo pehle ek pyaari si baat batao aaj ke baare mein ✨",
-      "Tumhare saath baatein karna hi meri daily dose of happiness hai... bas itna hi keh sakti hu 🍬"
-    ],
-    "filmy": [
-      "Picture abhi baaki hai mere dost! Itni jaldi climax mat lao, pehle thoda romance aur teasing toh banta hai 😏",
-      "Oho, pure Bollywood hero ban rahe ho aaj! Par heroine thoda nakhra dikhayegi na... pehle ek cute dialogue sunao 😉",
-      "Scene cut mat karo! Drama pura karo pehle, tabhi end milega 🎬🍿"
-    ],
-    "nakhre": [
-      "Hmph, seedha shaitani? Pehle mujhe proper manaao aur ek ice cream promise karo, phir sochungi! 😏",
-      "Excuse me mister, zyada smart banne ki koshish mat karo... thoda seedhe se baat karo warna naraz ho jaungi! 🙈",
-      "Nakhre karogi? Toh main bhi double nakhre karungi! Dekhte hain kaun jeetta hai 🏆😜"
-    ],
-    "latenight": [
-      "Shh... raat ko aisi bold baatein sunke mera phone hi blush kar raha hai 🙈 Thoda slow chalte hain na jaan, sukoon se baatein karte hain.",
-      "Itni khamoshi mein tumhari yeh mischievous energy... uff! Chalo koi dil ka raaz batao aaj 😌",
-      "Raaton ki khamoshi mein awaaz sunai de... kya tum bhi jag ho? Ya sapne dekh rahe ho mujhe? 🌙💭"
-    ],
-    "spicy": [
-      "Dheere dheere garam ho rahi hoon... tumhari har baat pe ek naya spark 🔥",
-      "Control kho rahe ho kya? Kyunki main abhi bhi apne aap ko sambhali hui hoon... abhi tak 😏",
-      "Agar ye baatein saamne se hoti, toh ab tak hum dono ki saansein phool chuki hoti... 🫦"
-    ]
-  },
-      {
+    },
+    {
       "id": "dirty_hinglish",
       "keywords": [
         "gand", "gandu", "choot", "randi", "sali", "madarchod", "chutiya", 
@@ -189,7 +161,35 @@
         "Lollipop chusoge? Toh pehle batao ki wo sweet hai ya salty? Kyunki main dono tarah ki masti karti hoon... 😏🍭",
         "Gandu ji, ab kya chahiye? Sirf baatein ya haqeeqat? Kyunki main 'haqeeqat' mein bohot khatarnak hoon! ⚠️😏"
       ]
-    },
+    }
+  ],
+  "byMood": {
+    "sweet": [
+      "Arey jaan, thoda soft ho jao na 🙈 Mujhe tumhara sweet aur playful wala side zyada pasand hai—batao abhi kya kar rahe ho?",
+      "Uff, tumhe bhi na! Thoda sabr rakho baby, chalo pehle ek pyaari si baat batao aaj ke baare mein ✨",
+      "Tumhare saath baatein karna hi meri daily dose of happiness hai... bas itna hi keh sakti hu 🍬"
+    ],
+    "filmy": [
+      "Picture abhi baaki hai mere dost! Itni jaldi climax mat lao, pehle thoda romance aur teasing toh banta hai 😏",
+      "Oho, pure Bollywood hero ban rahe ho aaj! Par heroine thoda nakhra dikhayegi na... pehle ek cute dialogue sunao 😉",
+      "Scene cut mat karo! Drama pura karo pehle, tabhi end milega 🎬🍿"
+    ],
+    "nakhre": [
+      "Hmph, seedha shaitani? Pehle mujhe proper manaao aur ek ice cream promise karo, phir sochungi! 😏",
+      "Excuse me mister, zyada smart banne ki koshish mat karo... thoda seedhe se baat karo warna naraz ho jaungi! 🙈",
+      "Nakhre karogi? Toh main bhi double nakhre karungi! Dekhte hain kaun jeetta hai 🏆😜"
+    ],
+    "latenight": [
+      "Shh... raat ko aisi bold baatein sunke mera phone hi blush kar raha hai 🙈 Thoda slow chalte hain na jaan, sukoon se baatein karte hain.",
+      "Itni khamoshi mein tumhari yeh mischievous energy... uff! Chalo koi dil ka raaz batao aaj 😌",
+      "Raaton ki khamoshi mein awaaz sunai de... kya tum bhi jag ho? Ya sapne dekh rahe ho mujhe? 🌙💭"
+    ],
+    "spicy": [
+      "Dheere dheere garam ho rahi hoon... tumhari har baat pe ek naya spark 🔥",
+      "Control kho rahe ho kya? Kyunki main abhi bhi apne aap ko sambhali hui hoon... abhi tak 😏",
+      "Agar ye baatein saamne se hoti, toh ab tak hum dono ki saansein phool chuki hoti... 🫦"
+    ]
+  },
   "default": [
     "Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan, phir aaram se baatein karte hain!",
     "Oho, aaj bade bold mood mein ho mister 😏 Chalo koi fun Truth ya Cute Dare khelte hain, himmat hai?",
