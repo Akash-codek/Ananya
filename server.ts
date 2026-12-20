@@ -465,7 +465,7 @@ async function createServer() {
 
       if (!process.env.GEMINI_API_KEY) {
         res.status(500).json({
-          error: 'GEMINI_API_KEY is not configured. Please check Settings > Secrets.',
+          error: 'GEMINI_API_KEY is not configured. Add it in your environment variables.',
         });
         return;
       }
@@ -601,7 +601,7 @@ async function createServer() {
       }
       if (status === 400 || status === 403) {
         res.status(status).json({
-          error: 'API key check failed. Please verify your key in Settings > Secrets.',
+          error: 'API key check failed. Please verify GEMINI_API_KEY in your environment variables.',
         });
         return;
       }
