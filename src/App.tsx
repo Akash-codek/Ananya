@@ -1,0 +1,1507 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
+import {
+  Camera,
+  CheckCheck,
+  ImageIcon,
+  Mic,
+  Moon,
+  MoreVertical,
+  Phone,
+  Plus,
+  SendHorizonal,
+  Smile,
+  Sun,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  AANYA_PROFILE,
+  FUN_ACTIONS,
+  MOOD_OPTIONS,
+  QUICK_STARTERS,
+  STORAGE_KEYS,
+  getIndianGreeting,
+} from './constants';
+import type {
+  AanyaMood,
+  ChatApiResponse,
+  ChatMessage,
+  PresenceStatus,
+  ReplyQuote,
+  SpecialAction,
+} from './types';
+import { Avatar } from './components/Avatar';
+import { EmojiPicker } from './components/EmojiPicker';
+import { MessageBubble, TypingBubble } from './components/MessageBubble';
+import { PhotoLightbox } from './components/PhotoLightbox';
+import { ProfileDrawer } from './components/ProfileDrawer';
+import { StatusViewer } from './components/StatusViewer';
+import { VoiceCallModal } from './components/VoiceCallModal';
+import {
+  playReceiveChime,
+  playSendPop,
+  unlockAudio,
+} from './utils/sounds';
+import {
+  formatDuration,
+  getSpeechRecognitionCtor,
+  speakAsAanya,
+  stopSpeaking,
+  type SpeechRecognitionInstance,
+} from './utils/speech';
+
+function loadInitialMessages(): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.messages);
+    if (!raw) return [getIndianGreeting(loadUserName())];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.filter(
+        (m): m is ChatMessage =>
+          typeof m === 'object' &&
+          m !== null &&
+          typeof (m as ChatMessage).id === 'string' &&
+          ((m as ChatMessage).sender === 'user' || (m as ChatMessage).sender === 'aanya') &&
+          typeof (m as ChatMessage).text === 'string' &&
+          typeof (m as ChatMessage).timestamp === 'number'
+      );
+    }
+  } catch {
+    // Fallback cleanly if localStorage is malformed
+  }
+  return [getIndianGreeting(loadUserName())];
+}
+
+function loadSentPhotoIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.sentPhotos);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialTheme(): boolean {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.theme);
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+}
+
+function loadInitialMuted(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.muted) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function loadInitialMood(): AanyaMood {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.mood);
+    if (saved === 'sweet' || saved === 'filmy' || saved === 'nakhre' || saved === 'latenight') {
+      return saved;
+    }
+  } catch {
+    // Ignore
+  }
+  return 'sweet';
+}
+
+function loadUserName(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.userName) || '';
+  } catch {
+    return '';
+  }
+}
+
+function loadStatusSeen(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.statusSeen) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function formatDateSeparator(timestamp: number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
+
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return date.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  });
+}
+
+function formatSidebarTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const isToday =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+
+  if (isToday) {
+    return date.toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function isSameDay(a: number, b: number): boolean {
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+function createId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export default function App() {
+  const [messages, setMessages] = useState<ChatMessage[]>(loadInitialMessages);
+  const [sentPhotoIds, setSentPhotoIds] = useState<string[]>(loadSentPhotoIds);
+  const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
+  const [isMuted, setIsMuted] = useState<boolean>(loadInitialMuted);
+  const [mood, setMood] = useState<AanyaMood>(loadInitialMood);
+  const [userName, setUserName] = useState<string>(loadUserName);
+  const [statusSeen, setStatusSeen] = useState<boolean>(loadStatusSeen);
+
+  const [inputValue, setInputValue] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [presence, setPresence] = useState<PresenceStatus>('Online');
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [extrasOpen, setExtrasOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [callOpen, setCallOpen] = useState(false);
+  const [lightboxMessage, setLightboxMessage] = useState<ChatMessage | null>(null);
+  const [sidebarConfirmClear, setSidebarConfirmClear] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ReplyQuote | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+
+  // Voice note recorder state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceDraft, setVoiceDraft] = useState('');
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+
+  const [lastFailedPayload, setLastFailedPayload] = useState<{
+    text: string;
+    requestPhoto: boolean;
+    action?: SpecialAction;
+    replyTo?: ReplyQuote;
+  } | null>(null);
+
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const presenceTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const recorderRef = useRef<SpeechRecognitionInstance | null>(null);
+  const recordingTimerRef = useRef<number | null>(null);
+  const voiceDraftRef = useRef('');
+  const recordingSecondsRef = useRef(0);
+
+  // Sync Tailwind dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) root.classList.add('dark');
+    else root.classList.remove('dark');
+    try {
+      localStorage.setItem(STORAGE_KEYS.theme, isDark ? 'dark' : 'light');
+    } catch {
+      // Ignore
+    }
+  }, [isDark]);
+
+  // Persist messages
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages.slice(-150)));
+    } catch {
+      // Ignore
+    }
+  }, [messages]);
+
+  // Persist sent photo IDs
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.sentPhotos, JSON.stringify(sentPhotoIds));
+    } catch {
+      // Ignore
+    }
+  }, [sentPhotoIds]);
+
+  // Persist preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.muted, String(isMuted));
+    } catch {
+      // Ignore
+    }
+  }, [isMuted]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.mood, mood);
+    } catch {
+      // Ignore
+    }
+  }, [mood]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.userName, userName);
+    } catch {
+      // Ignore
+    }
+  }, [userName]);
+
+  // Cleanup speech synthesis & voice recorder on unmount
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+      if (recorderRef.current) {
+        try {
+          recorderRef.current.abort();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, []);
+
+  // Unlock Web Audio API on first user gesture
+  useEffect(() => {
+    const unlock = () => {
+      unlockAudio();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Gentle presence idle swap
+  useEffect(() => {
+    if (isSending) return;
+    if (presenceTimerRef.current) window.clearTimeout(presenceTimerRef.current);
+    setPresence('Online');
+    presenceTimerRef.current = window.setTimeout(() => {
+      setPresence('Last seen just now');
+    }, 45_000);
+    return () => {
+      if (presenceTimerRef.current) window.clearTimeout(presenceTimerRef.current);
+    };
+  }, [messages.length, isSending]);
+
+  // Auto-scroll smoothly when new messages or typing state change
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, isSending]);
+
+  // Auto-size textarea cleanly (single-line centered at 42px, expands up to ~4 lines)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const minHeight = 42;
+    const maxHeight = 112;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, minHeight), maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [inputValue]);
+
+  const sharedPhotos = useMemo(
+    () => messages.filter((m) => m.sender === 'aanya' && Boolean(m.imageUrl)),
+    [messages]
+  );
+
+  const lastMessage = messages[messages.length - 1];
+  const currentMoodMeta =
+    MOOD_OPTIONS.find((m) => m.id === mood) ?? MOOD_OPTIONS[0];
+
+  const handleOpenStatus = useCallback(() => {
+    setStatusOpen(true);
+    setStatusSeen(true);
+    try {
+      localStorage.setItem(STORAGE_KEYS.statusSeen, 'true');
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleToggleSpeak = useCallback(
+    (msg: ChatMessage) => {
+      if (speakingId === msg.id) {
+        stopSpeaking();
+        setSpeakingId(null);
+        return;
+      }
+      setSpeakingId(msg.id);
+      speakAsAanya(msg.text, {
+        muted: false,
+        onEnd: () => setSpeakingId(null),
+      });
+    },
+    [speakingId]
+  );
+
+  const handleReact = useCallback((messageId: string, emoji: string) => {
+    unlockAudio();
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? { ...m, reaction: m.reaction === emoji ? undefined : emoji }
+          : m
+      )
+    );
+  }, []);
+
+  const handleStartReply = useCallback((msg: ChatMessage) => {
+    setReplyTarget({
+      id: msg.id,
+      sender: msg.sender,
+      text: msg.text || (msg.imageUrl ? 'Photo' : 'Message'),
+    });
+    inputRef.current?.focus();
+  }, []);
+
+  const handleJumpToMessage = useCallback((messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedId(messageId);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId(null);
+    }, 950);
+  }, []);
+
+  const sendMessage = useCallback(
+    async (
+      rawText: string,
+      options?: {
+        requestPhoto?: boolean;
+        action?: SpecialAction;
+        overrideReplyTo?: ReplyQuote;
+        isVoiceNote?: boolean;
+        voiceDuration?: number;
+        skipAutoSpeak?: boolean;
+      }
+    ): Promise<string | null> => {
+      const requestPhoto = Boolean(options?.requestPhoto);
+      const action = options?.action;
+      const isVoiceNote = Boolean(options?.isVoiceNote);
+      const voiceDuration = options?.voiceDuration;
+      const activeReply = options?.overrideReplyTo ?? replyTarget ?? undefined;
+      const trimmed = rawText.trim();
+      if ((!trimmed && !requestPhoto && !action) || isSending) return null;
+
+      unlockAudio();
+      playSendPop(isMuted);
+      setEmojiOpen(false);
+      setExtrasOpen(false);
+      setVoiceNotice(null);
+      setLastFailedPayload(null);
+
+      const userText = trimmed || 'Ek pyaari si selfie bhejo na 📸';
+      const userMsgId = createId('user');
+      const userMessage: ChatMessage = {
+        id: userMsgId,
+        sender: 'user',
+        text: userText,
+        timestamp: Date.now(),
+        status: 'sent',
+        replyTo: activeReply,
+        isVoiceNote,
+        voiceDuration,
+      };
+
+      const cleanHistory = messages.filter((m) => !m.isError);
+      const nextHistoryForApi = [...cleanHistory, userMessage];
+
+      setMessages((prev) => [...prev.filter((m) => !m.isError), userMessage]);
+      setInputValue('');
+      setReplyTarget(null);
+      setIsSending(true);
+
+      if (requestPhoto) setPresence('Sending a photo...');
+      else if (action === 'shayari') setPresence('Writing shayari...');
+      else if (action === 'song') setPresence('Picking a song...');
+      else setPresence('Typing...');
+
+      const deliveredTimer = window.setTimeout(() => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsgId && m.status === 'sent' ? { ...m, status: 'delivered' } : m
+          )
+        );
+      }, 280);
+
+      const readTimer = window.setTimeout(() => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsgId && (m.status === 'sent' || m.status === 'delivered')
+              ? { ...m, status: 'read' }
+              : m
+          )
+        );
+      }, 650);
+
+      try {
+        const now = new Date();
+        const timeZone =
+          typeof Intl !== 'undefined'
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone
+            : undefined;
+        const localTime = now.toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+        const localDate = now.toLocaleDateString([], {
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+        });
+
+        const apiPayload = {
+          messages: nextHistoryForApi.slice(-26).map((m) => ({
+            sender: m.sender,
+            text: m.text,
+            hasImage: Boolean(m.imageUrl),
+            replyToText: m.replyTo?.text,
+          })),
+          requestPhoto,
+          sentPhotoIds,
+          mood,
+          userName: userName.trim(),
+          action,
+          localHour: now.getHours(),
+          localTime,
+          localDate,
+          timeZone,
+        };
+
+        const response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(apiPayload),
+        });
+
+        const data = (await response.json()) as Partial<ChatApiResponse> & {
+          error?: string;
+        };
+
+        if (!response.ok) {
+          throw new Error(data.error || 'Could not reach Aanya right now.');
+        }
+
+        const minPause = data.imageUrl ? 620 : action ? 520 : 360;
+        await new Promise((resolve) => window.setTimeout(resolve, minPause));
+
+        if (data.imageId) {
+          setSentPhotoIds((prev) =>
+            prev.includes(data.imageId!) ? prev : [...prev, data.imageId!]
+          );
+        }
+
+        const finalReplyText = data.reply || 'Hmm, suno na... kuch kehna tha tumse 🙈';
+        const replyIsVoiceNote = Boolean(data.isVoiceNote);
+        const estimatedDuration = replyIsVoiceNote
+          ? Math.max(3, Math.round(finalReplyText.trim().split(/\s+/).length / 2.3))
+          : undefined;
+
+        const replyMessage: ChatMessage = {
+          id: createId('aanya'),
+          sender: 'aanya',
+          text: finalReplyText,
+          timestamp: Date.now(),
+          status: 'read',
+          imageUrl: data.imageUrl,
+          imageId: data.imageId,
+          imageAlt: data.imageAlt,
+          song: data.song,
+          actionTag: data.actionTag,
+          isVoiceNote: replyIsVoiceNote,
+          voiceDuration: estimatedDuration,
+        };
+
+        window.clearTimeout(deliveredTimer);
+        window.clearTimeout(readTimer);
+
+        setMessages((prev) => [
+          ...prev.map((m) => (m.id === userMsgId ? { ...m, status: 'read' as const } : m)),
+          replyMessage,
+        ]);
+        playReceiveChime(isMuted);
+
+        if ((isVoiceNote || replyIsVoiceNote) && !options?.skipAutoSpeak && !isMuted) {
+          setSpeakingId(replyMessage.id);
+          speakAsAanya(replyMessage.text, {
+            muted: false,
+            onEnd: () => setSpeakingId((cur) => (cur === replyMessage.id ? null : cur)),
+          });
+        }
+
+        return replyMessage.text;
+      } catch (err) {
+        window.clearTimeout(deliveredTimer);
+        window.clearTimeout(readTimer);
+        const errorText =
+          err instanceof Error
+            ? err.message
+            : 'Could not reach Aanya right now. Please try again.';
+
+        setLastFailedPayload({ text: userText, requestPhoto, action, replyTo: activeReply });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createId('err'),
+            sender: 'aanya',
+            text: errorText,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ]);
+        return null;
+      } finally {
+        setIsSending(false);
+        setPresence('Online');
+        if (!callOpen) {
+          inputRef.current?.focus();
+        }
+      }
+    },
+    [callOpen, isMuted, isSending, messages, mood, replyTarget, sentPhotoIds, userName]
+  );
+
+  const stopVoiceRecorder = useCallback(() => {
+    if (recordingTimerRef.current) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    setIsRecording(false);
+  }, []);
+
+  const handleStartRecording = useCallback(() => {
+    if (isRecording || isSending) return;
+    unlockAudio();
+    stopSpeaking();
+    setSpeakingId(null);
+    setEmojiOpen(false);
+    setExtrasOpen(false);
+    setVoiceNotice(null);
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceNotice('Voice notes work best in Chrome, Edge, or Safari.');
+      return;
+    }
+
+    voiceDraftRef.current = '';
+    recordingSecondsRef.current = 0;
+    setVoiceDraft('');
+    setRecordingSeconds(0);
+
+    try {
+      const rec = new Ctor();
+      rec.lang = 'en-IN';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      rec.onresult = (event) => {
+        let full = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          full += `${event.results[i][0]?.transcript || ''} `;
+        }
+        const cleaned = full.replace(/\s+/g, ' ').trim();
+        voiceDraftRef.current = cleaned;
+        setVoiceDraft(cleaned);
+      };
+
+      rec.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          stopVoiceRecorder();
+          setVoiceNotice('Microphone blocked. Allow mic permission to send voice notes.');
+        }
+      };
+
+      rec.onend = () => {
+        if (recordingTimerRef.current) {
+          window.clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+      };
+
+      recorderRef.current = rec;
+      rec.start();
+      setIsRecording(true);
+      playSendPop(isMuted);
+
+      recordingTimerRef.current = window.setInterval(() => {
+        recordingSecondsRef.current += 1;
+        setRecordingSeconds(recordingSecondsRef.current);
+      }, 1000);
+    } catch {
+      stopVoiceRecorder();
+      setVoiceNotice('Could not access microphone right now.');
+    }
+  }, [isMuted, isRecording, isSending, stopVoiceRecorder]);
+
+  const handleCancelRecording = useCallback(() => {
+    stopVoiceRecorder();
+    voiceDraftRef.current = '';
+    recordingSecondsRef.current = 0;
+    setVoiceDraft('');
+    setRecordingSeconds(0);
+  }, [stopVoiceRecorder]);
+
+  const handleSendRecording = useCallback(() => {
+    const spokenText = voiceDraftRef.current.trim();
+    const duration = Math.max(1, recordingSecondsRef.current);
+    stopVoiceRecorder();
+    voiceDraftRef.current = '';
+    recordingSecondsRef.current = 0;
+    setVoiceDraft('');
+    setRecordingSeconds(0);
+
+    if (!spokenText) {
+      setVoiceNotice('Didn’t catch any words—try speaking a little closer to the mic.');
+      return;
+    }
+
+    void sendMessage(spokenText, {
+      isVoiceNote: true,
+      voiceDuration: duration,
+    });
+  }, [sendMessage, stopVoiceRecorder]);
+
+  const handleVoiceCallTurn = useCallback(
+    async (spokenText: string): Promise<string | null> => {
+      return sendMessage(spokenText, {
+        isVoiceNote: true,
+        skipAutoSpeak: true,
+      });
+    },
+    [sendMessage]
+  );
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void sendMessage(inputValue);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void sendMessage(inputValue);
+    }
+  };
+
+  const handleEmojiSelect = (emoji: string) => {
+    setInputValue((prev) => prev + emoji);
+    inputRef.current?.focus();
+  };
+
+  const handleFunAction = (actionId: SpecialAction, promptText: string) => {
+    void sendMessage(promptText, { action: actionId });
+  };
+
+  const handleReplyToStatus = (replyText: string, statusCaption: string) => {
+    void sendMessage(replyText, {
+      overrideReplyTo: {
+        id: 'status-reply',
+        sender: 'aanya',
+        text: `Status: ${statusCaption}`,
+      },
+    });
+  };
+
+  const handleClearChat = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingId(null);
+    setMessages([getIndianGreeting(userName)]);
+    setSentPhotoIds([]);
+    setReplyTarget(null);
+    setLastFailedPayload(null);
+    setSidebarConfirmClear(false);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.messages);
+      localStorage.removeItem(STORAGE_KEYS.sentPhotos);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleRetry = () => {
+    if (!lastFailedPayload || isSending) return;
+    const { text, requestPhoto, action, replyTo } = lastFailedPayload;
+    setMessages((prev) => {
+      const cleaned = prev.filter((m) => !m.isError);
+      if (cleaned.length > 0 && cleaned[cleaned.length - 1].sender === 'user') {
+        cleaned.pop();
+      }
+      return cleaned;
+    });
+    void sendMessage(text, { requestPhoto, action, overrideReplyTo: replyTo });
+  };
+
+  return (
+    <div className="h-[100dvh] w-full flex overflow-hidden bg-[#eae6df] dark:bg-[#0c1317] text-[#111b21] dark:text-[#e9edef] transition-colors duration-200">
+      {/* Desktop WhatsApp Web Left Sidebar */}
+      <aside className="hidden lg:flex w-[350px] xl:w-[380px] shrink-0 flex-col bg-white dark:bg-[#111b21] border-r border-[#d1d7db] dark:border-[#222e35]">
+        {/* Sidebar Header */}
+        <div className="h-[60px] px-4 flex items-center justify-between bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e2e6ea] dark:border-[#2a3942] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-[19px] font-bold font-display tracking-tight text-[#111b21] dark:text-[#e9edef] whitespace-nowrap">
+              Aanya
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                setIsMuted((prev) => !prev);
+              }}
+              aria-label={isMuted ? 'Unmute chat sounds' : 'Mute chat sounds'}
+              title={isMuted ? 'Unmute sounds' : 'Mute sounds'}
+              className="w-10 h-10 flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              {isMuted ? (
+                <VolumeX className="w-[19px] h-[19px]" />
+              ) : (
+                <Volume2 className="w-[19px] h-[19px]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsDark((prev) => !prev)}
+              aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isDark ? 'Light mode' : 'Dark mode'}
+              className="w-10 h-10 flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              {isDark ? (
+                <Sun className="w-[19px] h-[19px]" />
+              ) : (
+                <Moon className="w-[19px] h-[19px]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarConfirmClear((prev) => !prev)}
+              aria-label="Clear chat"
+              title="Clear chat"
+              className="w-10 h-10 flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              <Trash2 className="w-[18px] h-[18px]" />
+            </button>
+          </div>
+        </div>
+
+        {/* Inline clear confirmation */}
+        {sidebarConfirmClear && (
+          <div className="px-4 py-3 bg-[#fff5f5] dark:bg-[#2b1f22] border-b border-[#f5c7c0] dark:border-[#593237] animate-message-in">
+            <p className="text-xs text-[#7a2e2e] dark:text-[#ffd6d6]">
+              Clear all saved messages and start fresh with Aanya?
+            </p>
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleClearChat}
+                className="px-3 py-1.5 rounded-md bg-[#d92d20] text-white text-xs font-medium hover:bg-[#b42318] transition-colors cursor-pointer"
+              >
+                Clear chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarConfirmClear(false)}
+                className="px-3 py-1.5 rounded-md bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] text-xs font-medium border border-[#d1d7db] dark:border-[#364752] hover:bg-[#f0f2f5] dark:hover:bg-[#364752] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto chat-scroll">
+          {/* Active Chat Row with clickable Status Ring */}
+          <div className="px-4 py-3.5 flex items-center gap-3.5 bg-[#f0f2f5] dark:bg-[#2a3942] border-b border-[#e9edef] dark:border-[#222e35]">
+            <button
+              type="button"
+              onClick={handleOpenStatus}
+              aria-label="View Aanya's status updates"
+              title="Tap to view status"
+              className={`p-[2px] rounded-full shrink-0 transition-transform hover:scale-105 cursor-pointer ${
+                statusSeen
+                  ? 'ring-2 ring-[#8696a0]/50'
+                  : 'ring-2 ring-[#00a884]'
+              }`}
+            >
+              <Avatar
+                src={AANYA_PROFILE.avatarUrl}
+                alt={AANYA_PROFILE.name}
+                sizeClass="w-11 h-11"
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[16px] font-medium truncate">
+                  {AANYA_PROFILE.name}
+                </span>
+                {lastMessage && (
+                  <span className="text-[12px] tabular-nums text-[#667781] dark:text-[#8696a0] shrink-0">
+                    {formatSidebarTime(lastMessage.timestamp)}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 flex items-center gap-1 text-[13.5px] text-[#54656f] dark:text-[#8696a0] min-w-0">
+                {isSending ? (
+                  <span className="text-[#008069] dark:text-[#00a884] font-medium truncate">
+                    {presence.toLowerCase()}
+                  </span>
+                ) : (
+                  <>
+                    {lastMessage?.sender === 'user' && (
+                      <CheckCheck className="w-4 h-4 text-[#53bdeb] shrink-0" />
+                    )}
+                    {lastMessage?.imageUrl && (
+                      <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {lastMessage?.text || AANYA_PROFILE.about}
+                    </span>
+                  </>
+                )}
+              </div>
+            </button>
+          </div>
+
+          {/* Mood Switcher */}
+          <div className="px-4 py-4 border-b border-[#e9edef] dark:border-[#222e35]">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0]">
+                Aanya&apos;s mood
+              </h2>
+              <button
+                type="button"
+                onClick={handleOpenStatus}
+                className="text-xs font-medium text-[#008069] dark:text-[#00a884] hover:underline cursor-pointer"
+              >
+                {statusSeen ? 'View status' : 'New status'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {MOOD_OPTIONS.map((option) => {
+                const active = option.id === mood;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setMood(option.id)}
+                    className={`px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                        : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+                    }`}
+                  >
+                    <div className="text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap">
+                      <span>{option.emoji}</span>
+                      <span>{option.label}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Interactive Indian Fun Actions */}
+          <div className="px-4 py-4 border-b border-[#e9edef] dark:border-[#222e35]">
+            <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0] mb-2.5">
+              Dil ki baatein
+            </h2>
+            <div className="grid grid-cols-2 gap-1.5">
+              {FUN_ACTIONS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => handleFunAction(item.id, item.promptText)}
+                  className="px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-[13px] font-medium text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                >
+                  <span>{item.emoji}</span>
+                  <span className="truncate">{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Shared Moments Section */}
+          <div className="px-4 py-4 border-b border-[#e9edef] dark:border-[#222e35]">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0]">
+                Moments
+              </h2>
+              <span className="text-xs tabular-nums text-[#667781] dark:text-[#8696a0]">
+                {sharedPhotos.length} {sharedPhotos.length === 1 ? 'photo' : 'photos'}
+              </span>
+            </div>
+
+            {sharedPhotos.length === 0 ? (
+              <p className="text-[13px] leading-relaxed text-[#667781] dark:text-[#8696a0]">
+                Tap the camera icon in chat to ask Aanya for a candid selfie.
+              </p>
+            ) : (
+              <div className="grid grid-cols-3 gap-2">
+                {sharedPhotos.map((photo) => (
+                  <button
+                    key={photo.id}
+                    type="button"
+                    onClick={() => setLightboxMessage(photo)}
+                    aria-label="View shared photo"
+                    className="aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+                  >
+                    <img
+                      src={photo.imageUrl}
+                      alt={photo.imageAlt || 'Candid photo from Aanya'}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Quick Starters */}
+          <div className="px-4 py-4">
+            <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0] mb-1.5">
+              Quick replies
+            </h2>
+            <div className="divide-y divide-[#e9edef] dark:divide-[#202c33]">
+              {QUICK_STARTERS.map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => void sendMessage(starter)}
+                  className="w-full py-2.5 text-left text-[13.5px] text-[#3b4a54] dark:text-[#cbd5dc] hover:text-[#008069] dark:hover:text-[#00a884] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {starter}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Chat Pane */}
+      <main className="flex-1 min-w-0 flex flex-col h-full relative">
+        {/* Top WhatsApp Header */}
+        <header className="h-[60px] px-3 sm:px-4 flex items-center justify-between gap-2 bg-[#f0f2f5] dark:bg-[#202c33] border-b border-[#e2e6ea] dark:border-[#2a3942] shrink-0 z-20">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Avatar with WhatsApp status ring */}
+            <button
+              type="button"
+              onClick={handleOpenStatus}
+              aria-label="View Aanya's status"
+              title="Tap to view status"
+              className={`p-[2px] rounded-full shrink-0 transition-transform hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884] ${
+                statusSeen ? 'ring-2 ring-[#8696a0]/50' : 'ring-2 ring-[#00a884]'
+              }`}
+            >
+              <Avatar
+                src={AANYA_PROFILE.avatarUrl}
+                alt={AANYA_PROFILE.name}
+                sizeClass="w-9 h-9"
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="min-w-0 text-left py-1 pr-2 rounded-lg hover:bg-[#e7ebee]/70 dark:hover:bg-[#2a3942]/70 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              <div className="text-[16px] font-semibold font-display leading-tight text-[#111b21] dark:text-[#e9edef] truncate">
+                {AANYA_PROFILE.name}
+              </div>
+              <div
+                className={`text-[12.5px] leading-tight mt-0.5 truncate transition-colors ${
+                  isSending
+                    ? 'text-[#008069] dark:text-[#00a884] font-medium'
+                    : 'text-[#667781] dark:text-[#8696a0]'
+                }`}
+              >
+                {isSending ? presence : `${presence} · ${currentMoodMeta.label} mood`}
+              </div>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                stopSpeaking();
+                setSpeakingId(null);
+                setCallOpen(true);
+              }}
+              aria-label="Start voice call with Aanya"
+              title="Voice call"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-[#008069] dark:text-[#00a884] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              <Phone className="w-[19px] h-[19px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                setIsMuted((prev) => !prev);
+              }}
+              aria-label={isMuted ? 'Unmute chat sounds' : 'Mute chat sounds'}
+              title={isMuted ? 'Unmute sounds' : 'Mute sounds'}
+              className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              {isMuted ? (
+                <VolumeX className="w-[20px] h-[20px]" />
+              ) : (
+                <Volume2 className="w-[20px] h-[20px]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsDark((prev) => !prev)}
+              aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isDark ? 'Light mode' : 'Dark mode'}
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              {isDark ? (
+                <Sun className="w-[20px] h-[20px]" />
+              ) : (
+                <Moon className="w-[20px] h-[20px]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Contact info and settings"
+              title="Contact info"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+            >
+              <MoreVertical className="w-[20px] h-[20px]" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Message Thread */}
+        <section
+          aria-label="Chat messages"
+          className="flex-1 min-h-0 overflow-y-auto chat-scroll chat-wallpaper-light px-3 sm:px-6 md:px-10 lg:px-12 xl:px-16 py-4"
+        >
+          <div className="max-w-4xl mx-auto flex flex-col">
+            {messages.map((msg, index) => {
+              const prev = messages[index - 1];
+              const showDateDivider = !prev || !isSameDay(prev.timestamp, msg.timestamp);
+              const showTail =
+                !prev || showDateDivider || prev.sender !== msg.sender || Boolean(prev.isError);
+
+              return (
+                <div key={msg.id} className="flex flex-col">
+                  {showDateDivider && (
+                    <div className="flex justify-center my-3">
+                      <span className="text-[12px] font-medium text-[#54656f] dark:text-[#99aeb8] bg-white/85 dark:bg-[#182229]/90 px-3 py-1 rounded-md shadow-[0_1px_0.5px_rgba(11,20,26,0.08)]">
+                        {formatDateSeparator(msg.timestamp)}
+                      </span>
+                    </div>
+                  )}
+
+                  <MessageBubble
+                    message={msg}
+                    showTail={showTail}
+                    isHighlighted={highlightedId === msg.id}
+                    isSpeaking={speakingId === msg.id}
+                    onImageClick={setLightboxMessage}
+                    onReact={handleReact}
+                    onReply={handleStartReply}
+                    onJumpToMessage={handleJumpToMessage}
+                    onToggleSpeak={handleToggleSpeak}
+                    onRetry={msg.isError ? handleRetry : undefined}
+                  />
+                </div>
+              );
+            })}
+
+            {isSending && (
+              <TypingBubble
+                label={
+                  presence !== 'Typing...' && presence !== 'Online'
+                    ? presence
+                    : undefined
+                }
+              />
+            )}
+
+            <div ref={threadEndRef} className="h-2 shrink-0" />
+          </div>
+        </section>
+
+        {/* Bottom Input Area */}
+        <footer className="relative bg-[#f0f2f5] dark:bg-[#202c33] border-t border-[#e2e6ea] dark:border-[#2a3942] px-2 sm:px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shrink-0 z-20">
+          <EmojiPicker
+            open={emojiOpen}
+            onSelect={handleEmojiSelect}
+            onClose={() => setEmojiOpen(false)}
+          />
+
+          {/* Expandable Indian Interactive Actions Tray ("Dil ki baatein" + Mood) */}
+          {extrasOpen && (
+            <div className="animate-message-in max-w-4xl mx-auto mb-2 px-1 space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {FUN_ACTIONS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => handleFunAction(item.id, item.promptText)}
+                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border border-[#e2e6ea] dark:border-[#364752] text-[13px] font-medium text-[#111b21] dark:text-[#e9edef] hover:border-[#00a884] hover:text-[#008069] dark:hover:text-[#00a884] flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors disabled:opacity-45 cursor-pointer"
+                  >
+                    <span>{item.emoji}</span>
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtrasOpen(false);
+                    handleOpenStatus();
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border border-[#e2e6ea] dark:border-[#364752] text-[13px] font-medium text-[#008069] dark:text-[#00a884] shrink-0 whitespace-nowrap cursor-pointer"
+                >
+                  Aanya&apos;s status
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar lg:hidden">
+                <span className="text-[11.5px] font-medium text-[#667781] dark:text-[#8696a0] px-1 shrink-0">
+                  Mood:
+                </span>
+                {MOOD_OPTIONS.map((option) => {
+                  const active = option.id === mood;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => setMood(option.id)}
+                      className={`px-2.5 py-1 rounded-full text-[12px] font-medium shrink-0 whitespace-nowrap border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                          : 'bg-white dark:bg-[#2a3942] border-[#e2e6ea] dark:border-[#364752] text-[#54656f] dark:text-[#aebac1]'
+                      }`}
+                    >
+                      {option.emoji} {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Quoted Reply Preview Bar */}
+          {replyTarget && (
+            <div className="animate-message-in max-w-4xl mx-auto mb-2 px-3 py-2 rounded-xl bg-white dark:bg-[#2a3942] border border-[#e2e6ea] dark:border-[#364752] flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-[12px] font-semibold text-[#008069] dark:text-[#00a884]">
+                  Replying to {replyTarget.sender === 'user' ? 'yourself' : 'Aanya'}
+                </p>
+                <p className="text-[13px] text-[#54656f] dark:text-[#aebac1] truncate">
+                  {replyTarget.text}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyTarget(null)}
+                aria-label="Cancel reply"
+                className="w-8 h-8 flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#f0f2f5] dark:hover:bg-[#364752] shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {voiceNotice && (
+            <div className="animate-message-in max-w-4xl mx-auto mb-2 px-3 py-1.5 rounded-lg bg-[#fff8e6] dark:bg-[#2f281a] border border-[#f5dfa3] dark:border-[#5c4a21] flex items-center justify-between gap-2 text-xs text-[#7c5809] dark:text-[#ffe099]">
+              <span>{voiceNotice}</span>
+              <button
+                type="button"
+                onClick={() => setVoiceNotice(null)}
+                aria-label="Dismiss notice"
+                className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {isRecording ? (
+            <div className="animate-message-in max-w-4xl mx-auto flex items-center gap-2">
+              <div className="flex-1 min-w-0 min-h-[46px] flex items-center gap-3 bg-white dark:bg-[#2a3942] rounded-[23px] px-3 py-1.5 border border-[#00a884]/60 shadow-[0_1px_1px_rgba(11,20,26,0.06)]">
+                <button
+                  type="button"
+                  onClick={handleCancelRecording}
+                  aria-label="Cancel voice note"
+                  title="Discard"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[#d92d20] dark:text-[#f97066] hover:bg-[#fee4e2] dark:hover:bg-[#3f2224] shrink-0 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-[18px] h-[18px]" />
+                </button>
+
+                <span className="w-2.5 h-2.5 rounded-full bg-[#e53935] animate-pulse shrink-0" aria-hidden="true" />
+                <span className="text-[13.5px] font-medium tabular-nums text-[#111b21] dark:text-[#e9edef] shrink-0">
+                  {formatDuration(recordingSeconds)}
+                </span>
+
+                <div className="flex items-center gap-[3px] h-4 shrink-0" aria-hidden="true">
+                  <span className="wave-bar w-[2px] h-2 bg-[#00a884] rounded-full" style={{ animationDelay: '0ms' }} />
+                  <span className="wave-bar w-[2px] h-4 bg-[#00a884] rounded-full" style={{ animationDelay: '140ms' }} />
+                  <span className="wave-bar w-[2px] h-3 bg-[#00a884] rounded-full" style={{ animationDelay: '280ms' }} />
+                  <span className="wave-bar w-[2px] h-4 bg-[#00a884] rounded-full" style={{ animationDelay: '420ms' }} />
+                </div>
+
+                <p className="flex-1 min-w-0 text-[13.5px] text-[#54656f] dark:text-[#aebac1] truncate">
+                  {voiceDraft || 'Listening... speak in Hinglish or English'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSendRecording}
+                aria-label="Send voice note"
+                title="Send voice note"
+                className="w-[46px] h-[46px] rounded-full shrink-0 flex items-center justify-center bg-[#00a884] hover:bg-[#008f72] active:scale-95 text-white shadow-sm transition-all cursor-pointer"
+              >
+                <SendHorizonal className="w-[20px] h-[20px] ml-0.5" />
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSubmit}
+              className="max-w-4xl mx-auto flex items-end gap-2"
+            >
+              {/* Typing bar pill */}
+              <div
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    inputRef.current?.focus();
+                  }
+                }}
+                className="flex-1 min-w-0 min-h-[46px] flex items-end gap-0.5 bg-white dark:bg-[#2a3942] rounded-[23px] px-1.5 py-[2px] border border-[#e3e7ea] dark:border-transparent shadow-[0_1px_1px_rgba(11,20,26,0.06)] focus-within:border-[#00a884]/70 focus-within:ring-2 focus-within:ring-[#00a884]/20 transition-colors cursor-text"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudio();
+                    setEmojiOpen(false);
+                    setExtrasOpen((prev) => !prev);
+                  }}
+                  aria-label="More romantic actions"
+                  aria-expanded={extrasOpen}
+                  title="Shayari, songs & moods"
+                  className={`w-[38px] h-[42px] sm:w-[40px] flex items-center justify-center rounded-full shrink-0 transition-transform duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884] ${
+                    extrasOpen
+                      ? 'rotate-45 text-[#008069] dark:text-[#00a884]'
+                      : 'text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-[#e9edef]'
+                  }`}
+                >
+                  <Plus className="w-[21px] h-[21px]" />
+                </button>
+
+                <button
+                  type="button"
+                  data-emoji-trigger="true"
+                  onClick={() => {
+                    unlockAudio();
+                    setExtrasOpen(false);
+                    setEmojiOpen((prev) => !prev);
+                  }}
+                  aria-label="Open emoji picker"
+                  aria-expanded={emojiOpen}
+                  title="Emojis"
+                  className={`w-[36px] h-[42px] sm:w-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884] ${
+                    emojiOpen
+                      ? 'text-[#008069] dark:text-[#00a884]'
+                      : 'text-[#54656f] dark:text-[#aebac1] hover:text-[#111b21] dark:hover:text-[#e9edef]'
+                  }`}
+                >
+                  <Smile className="w-[20px] h-[20px]" />
+                </button>
+
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Message Aanya..."
+                  aria-label="Type a message"
+                  style={{ height: '42px' }}
+                  className="flex-1 min-w-0 min-h-[42px] max-h-[112px] py-[10px] px-1.5 bg-transparent text-[16px] sm:text-[15px] leading-[22px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] resize-none overflow-hidden focus:outline-none chat-scroll"
+                />
+
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={() =>
+                    void sendMessage(
+                      inputValue.trim() || 'Ek pyaari si selfie bhejo na 📸',
+                      { requestPhoto: true }
+                    )
+                  }
+                  aria-label="Ask Aanya for a photo"
+                  title="Ask for a selfie"
+                  className="w-[38px] h-[42px] sm:w-[40px] flex items-center justify-center rounded-full shrink-0 text-[#54656f] dark:text-[#aebac1] hover:text-[#008069] dark:hover:text-[#00a884] disabled:opacity-45 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+                >
+                  <Camera className="w-[20px] h-[20px]" />
+                </button>
+              </div>
+
+              {/* Morphing Send / Voice Note Mic Button */}
+              {inputValue.trim() ? (
+                <button
+                  type="submit"
+                  disabled={isSending}
+                  aria-label="Send message"
+                  className="w-[46px] h-[46px] rounded-full shrink-0 flex items-center justify-center bg-[#00a884] hover:bg-[#008f72] active:scale-95 disabled:bg-[#c8d0d4] dark:disabled:bg-[#324048] text-white disabled:text-[#667781] dark:disabled:text-[#8696a0] shadow-sm transition-all cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f0f2f5] dark:focus-visible:ring-offset-[#202c33]"
+                >
+                  <SendHorizonal className="w-[20px] h-[20px] ml-0.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={handleStartRecording}
+                  aria-label="Record voice message"
+                  title="Send voice note"
+                  className="w-[46px] h-[46px] rounded-full shrink-0 flex items-center justify-center bg-[#00a884] hover:bg-[#008f72] active:scale-95 disabled:bg-[#c8d0d4] dark:disabled:bg-[#324048] text-white disabled:text-[#667781] dark:disabled:text-[#8696a0] shadow-sm transition-all cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f0f2f5] dark:focus-visible:ring-offset-[#202c33]"
+                >
+                  <Mic className="w-[20px] h-[20px]" />
+                </button>
+              )}
+            </form>
+          )}
+        </footer>
+      </main>
+
+      {/* Contact Info / Settings Drawer */}
+      <ProfileDrawer
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        isMuted={isMuted}
+        onToggleMute={() => {
+          unlockAudio();
+          setIsMuted((prev) => !prev);
+        }}
+        mood={mood}
+        onChangeMood={setMood}
+        userName={userName}
+        onChangeUserName={setUserName}
+        onOpenStatus={handleOpenStatus}
+        sharedPhotos={sharedPhotos}
+        onOpenPhoto={setLightboxMessage}
+        onClearChat={handleClearChat}
+      />
+
+      {/* WhatsApp Status Story Viewer */}
+      <StatusViewer
+        open={statusOpen}
+        onClose={() => setStatusOpen(false)}
+        onReplyToStatus={handleReplyToStatus}
+      />
+
+      {/* Photo Lightbox Modal */}
+      <PhotoLightbox
+        message={lightboxMessage}
+        onClose={() => setLightboxMessage(null)}
+      />
+
+      {/* Live Voice Call Overlay */}
+      <VoiceCallModal
+        open={callOpen}
+        isMuted={isMuted}
+        userName={userName}
+        onClose={() => setCallOpen(false)}
+        onVoiceTurn={handleVoiceCallTurn}
+      />
+    </div>
+  );
+}

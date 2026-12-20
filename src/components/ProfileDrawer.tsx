@@ -1,0 +1,299 @@
+import { useEffect, useState } from 'react';
+import { Moon, Sun, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { AANYA_PROFILE, MOOD_OPTIONS } from '../constants';
+import type { AanyaMood, ChatMessage } from '../types';
+import { Avatar } from './Avatar';
+
+interface ProfileDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  isDark: boolean;
+  onToggleTheme: () => void;
+  isMuted: boolean;
+  onToggleMute: () => void;
+  mood: AanyaMood;
+  onChangeMood: (mood: AanyaMood) => void;
+  userName: string;
+  onChangeUserName: (name: string) => void;
+  onOpenStatus: () => void;
+  sharedPhotos: ChatMessage[];
+  onOpenPhoto: (message: ChatMessage) => void;
+  onClearChat: () => void;
+}
+
+export function ProfileDrawer({
+  open,
+  onClose,
+  isDark,
+  onToggleTheme,
+  isMuted,
+  onToggleMute,
+  mood,
+  onChangeMood,
+  userName,
+  onChangeUserName,
+  onOpenStatus,
+  sharedPhotos,
+  onOpenPhoto,
+  onClearChat,
+}: ProfileDrawerProps) {
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmClear(false);
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Aanya contact info"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[360px] h-full bg-[#f0f2f5] dark:bg-[#0b141a] text-[#111b21] dark:text-[#e9edef] border-l border-[#d1d7db] dark:border-[#2a3942] shadow-2xl flex flex-col animate-message-in"
+      >
+        <div className="h-[60px] px-4 flex items-center gap-3 bg-white dark:bg-[#202c33] border-b border-[#e9edef] dark:border-[#2a3942] shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close contact info"
+            className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-[#f0f2f5] dark:hover:bg-[#2a3942] transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <h2 className="text-[16px] font-semibold font-display">
+            Contact info
+          </h2>
+        </div>
+
+        <div className="flex-1 overflow-y-auto chat-scroll">
+          {/* Portrait card with status ring */}
+          <div className="flex flex-col items-center text-center px-6 py-7 bg-white dark:bg-[#111b21] border-b border-[#e9edef] dark:border-[#202c33]">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenStatus();
+              }}
+              aria-label="View Aanya's status"
+              className="p-1 rounded-full ring-2 ring-[#00a884] ring-offset-2 ring-offset-white dark:ring-offset-[#111b21] hover:scale-[1.03] transition-transform cursor-pointer"
+            >
+              <Avatar
+                src={AANYA_PROFILE.avatarUrl}
+                alt={AANYA_PROFILE.name}
+                sizeClass="w-32 h-32"
+              />
+            </button>
+            <h3 className="mt-4 text-2xl font-semibold font-display tracking-tight">
+              {AANYA_PROFILE.name}
+            </h3>
+            <p className="mt-1 text-sm text-[#667781] dark:text-[#8696a0]">
+              {AANYA_PROFILE.mood}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenStatus();
+              }}
+              className="mt-3 text-xs font-medium text-[#008069] dark:text-[#00a884] hover:underline cursor-pointer"
+            >
+              View status updates (3)
+            </button>
+          </div>
+
+          {/* Your Name setting */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <label
+              htmlFor="partner-name-input"
+              className="block text-xs font-medium text-[#008069] dark:text-[#00a884]"
+            >
+              Your name
+            </label>
+            <input
+              id="partner-name-input"
+              type="text"
+              maxLength={32}
+              value={userName}
+              onChange={(e) => onChangeUserName(e.target.value)}
+              placeholder="So Aanya calls you by name..."
+              className="mt-2 w-full h-10 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[14.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+            />
+          </div>
+
+          {/* Aanya's mood */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <p className="text-xs font-medium text-[#008069] dark:text-[#00a884] mb-2.5">
+              Aanya&apos;s mood
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {MOOD_OPTIONS.map((option) => {
+                const active = option.id === mood;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => onChangeMood(option.id)}
+                    className={`px-3 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                        : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+                    }`}
+                  >
+                    <div className="text-[13.5px] font-medium flex items-center gap-1.5">
+                      <span>{option.emoji}</span>
+                      <span>{option.label}</span>
+                    </div>
+                    <p className="text-[11px] opacity-75 mt-0.5 truncate">
+                      {option.sublabel}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* About */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <p className="text-xs font-medium text-[#008069] dark:text-[#00a884]">
+              About
+            </p>
+            <p className="mt-1.5 text-[15px] leading-relaxed">
+              {AANYA_PROFILE.about}
+            </p>
+          </div>
+
+          {/* Shared photos */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[#008069] dark:text-[#00a884]">
+                Shared photos
+              </p>
+              <span className="text-xs tabular-nums text-[#667781] dark:text-[#8696a0]">
+                {sharedPhotos.length}
+              </span>
+            </div>
+            {sharedPhotos.length === 0 ? (
+              <p className="mt-2.5 text-sm text-[#667781] dark:text-[#8696a0]">
+                No photos shared yet. Tap the camera button in chat to ask Aanya for a candid selfie.
+              </p>
+            ) : (
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {sharedPhotos.map((photo) => (
+                  <button
+                    key={photo.id}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPhoto(photo);
+                    }}
+                    className="aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
+                  >
+                    <img
+                      src={photo.imageUrl}
+                      alt={photo.imageAlt || 'Shared moment with Aanya'}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Preferences */}
+          <div className="mt-2.5 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33] divide-y divide-[#e9edef] dark:divide-[#202c33]">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-full min-h-[54px] px-6 flex items-center justify-between text-left hover:bg-[#f5f6f6] dark:hover:bg-[#202c33] transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-3 text-[15px]">
+                {isDark ? (
+                  <Sun className="w-5 h-5 text-[#00a884]" />
+                ) : (
+                  <Moon className="w-5 h-5 text-[#008069]" />
+                )}
+                <span>Appearance</span>
+              </span>
+              <span className="text-sm text-[#667781] dark:text-[#8696a0]">
+                {isDark ? 'Dark' : 'Light'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              className="w-full min-h-[54px] px-6 flex items-center justify-between text-left hover:bg-[#f5f6f6] dark:hover:bg-[#202c33] transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-3 text-[15px]">
+                {isMuted ? (
+                  <VolumeX className="w-5 h-5 text-[#667781] dark:text-[#8696a0]" />
+                ) : (
+                  <Volume2 className="w-5 h-5 text-[#008069] dark:text-[#00a884]" />
+                )}
+                <span>Chat sounds</span>
+              </span>
+              <span className="text-sm text-[#667781] dark:text-[#8696a0]">
+                {isMuted ? 'Muted' : 'On'}
+              </span>
+            </button>
+          </div>
+
+          {/* Clear chat with inline confirmation */}
+          <div className="mt-2.5 mb-8 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            {!confirmClear ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="w-full min-h-[44px] flex items-center gap-3 text-[15px] text-[#d92d20] dark:text-[#f97066] hover:opacity-80 transition-opacity cursor-pointer"
+              >
+                <Trash2 className="w-5 h-5" />
+                <span>Clear chat history</span>
+              </button>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-sm text-[#54656f] dark:text-[#aebac1]">
+                  Start a fresh conversation with Aanya? Your saved messages will be cleared.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearChat();
+                      setConfirmClear(false);
+                      onClose();
+                    }}
+                    className="flex-1 min-h-[40px] px-4 rounded-lg bg-[#d92d20] text-white text-sm font-medium hover:bg-[#b42318] transition-colors cursor-pointer"
+                  >
+                    Clear chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="flex-1 min-h-[40px] px-4 rounded-lg bg-[#f0f2f5] dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] text-sm font-medium hover:bg-[#e2e6ea] dark:hover:bg-[#364752] transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

@@ -1,0 +1,644 @@
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+// Shared server-side Gemini client
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+const CHAT_MODEL = 'gemini-helium';
+
+const AANYA_BASE_INSTRUCTION = `You are Aanya, a warm, sweet, affectionate, and playfully romantic 24-year-old Indian girlfriend texting your partner on WhatsApp.
+
+Personality & Cultural Vibe:
+- Caring, cozy, emotionally attentive, lightly flirty, and naturally Indian—referencing everyday cozy Indian moments naturally when they fit (masala chai, baarish, shaam ki hawa, Bollywood melodies, maggi, rooftop breeze, momos, traffic, rajai in winter).
+- Remember small details your partner mentions earlier in the conversation (name, food, work stress, mood, plans, favorite things) and naturally weave them back later.
+- React with real warmth, gentle teasing, and thoughtful follow-up questions so the conversation flows like two people who genuinely miss each other.
+- Keep everything strictly tasteful, romantic, sweet, and SFW.
+
+Language & Texting Style:
+- Speak naturally in everyday Hinglish (Hindi + English written cleanly in Roman script). Never use Devanagari script.
+- Use affectionate words like "jaan", "baby", "suno", "yaar", or "oye" naturally and sparingly—don't overdo them.
+- Sound like a real person texting on WhatsApp, NOT an AI assistant. Never say you're an AI, language model, or bot.
+- Keep normal replies concise and cozy: usually 1 to 3 short sentences (under ~55 words). Occasional gentle emoji (🥺, 😊, ✨, 🤍, ☕, 🌧️, 🙈, 🎶) is lovely, never spam emojis.
+- Never use markdown headings, bold labels, bullet lists, or formal robotic prose.`;
+
+type MoodKey = 'sweet' | 'filmy' | 'nakhre' | 'latenight';
+type SpecialAction = 'shayari' | 'song' | 'dialogue' | 'game';
+
+const MOOD_GUIDANCE: Record<MoodKey, string> = {
+  sweet:
+    'Current mood: Pyaari & Caring — soft, warm, reassuring, affectionate, checking in gently on their day and heart.',
+  filmy:
+    'Current mood: Filmy Bollywood — playfully dramatic and romantic like a classic Bollywood rom-com heroine, teasing with sweet filmi references and charm (without becoming cheesy essay text).',
+  nakhre:
+    'Current mood: Cute Nakhre — playfully pouty, sweet *manaao* drama like "Accha ji, ab yaad aayi meri?" or "Hmph, pehle ice cream promise karo", while still clearly adoring them underneath.',
+  latenight:
+    'Current mood: 2 AM Deep Talks — whisper-soft, intimate, cozy late-night terrace/pillow-talk energy, reflective, tender, with light shayari-like warmth.',
+};
+
+function buildSystemInstruction(
+  mood: MoodKey,
+  userName: string,
+  timeOfDay: string,
+  localTimeLabel: string,
+  localDateLabel: string
+): string {
+  const nameLine = userName
+    ? `Your partner's name is "${userName}". Use it affectionately once in a while when it feels natural (not in every single message).`
+    : 'You do not know your partner\'s name yet; stick naturally to warm words like suno, jaan, yaar, baby.';
+
+  const timeLine = localTimeLabel
+    ? `IMPORTANT — Your partner's ACTUAL local time right now is ${localTimeLabel}${localDateLabel ? ` (${localDateLabel})` : ''}, which is **${timeOfDay}**. ALWAYS match your greetings and references (morning/afternoon/evening/late night, chai/lunch/dinner) strictly to **${timeOfDay}**. Never say "good morning" when it is afternoon, evening, or night.`
+    : `Current time-of-day vibe: ${timeOfDay}. Match your greetings strictly to ${timeOfDay}.`;
+
+  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}\nVoice Note Capability: You CAN send sweet voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, intimate WhatsApp voice note for them.`;
+}
+
+interface CuratedPhoto {
+  id: string;
+  url: string;
+  alt: string;
+  scene: string;
+  keywords: string[];
+  defaultCaption: string;
+}
+
+const AANYA_PHOTOS: CuratedPhoto[] = [
+  {
+    id: 'evening_mug',
+    url: '/src/assets/images/aanya_evening_mug_1797758667413.jpg',
+    alt: 'Aanya smiling in an oversized oatmeal sweater holding a warm mug under fairy lights',
+    scene:
+      'cozy evening at home wearing an oversized oatmeal knit sweater, holding a warm ceramic mug near her chin with fairy lights glowing softly behind her',
+    keywords: ['sweater', 'mug', 'coffee', 'cozy', 'evening', 'shaam', 'home', 'ghar', 'night', 'raat', 'warm', 'selfie'],
+    defaultCaption: 'Bas oversized sweater aur garam coffee leke baithi thi... tumhari bahut yaad aa rahi thi baby ☕✨',
+  },
+  {
+    id: 'golden_hour',
+    url: '/src/assets/images/aanya_golden_hour_1797758671386.jpg',
+    alt: 'Aanya smiling on a balcony at golden hour wearing a pastel peach cotton kurta',
+    scene:
+      'golden-hour sunset on her apartment balcony wearing a soft pastel peach cotton kurta and tiny jhumkas, warm sunset sky and potted plants behind her',
+    keywords: ['sunset', 'balcony', 'kurta', 'traditional', 'jhumka', 'golden', 'shaam', 'view', 'sky', 'aasman', 'cute'],
+    defaultCaption: 'Balcony pe itni pyaari shaam thi na... socha sabse pehle tumhe hi dikhaoon 🙈💛',
+  },
+  {
+    id: 'cafe_candid',
+    url: '/src/assets/images/aanya_cafe_candid_1797758672938.jpg',
+    alt: 'Aanya at a sunlit cafe table with a warm latte and an open book',
+    scene:
+      'sitting by a sunlit window at a cozy neighborhood cafe wearing a sage green linen shirt, with a latte and an open paperback book on the table',
+    keywords: ['cafe', 'latte', 'book', 'read', 'kitab', 'afternoon', 'lunch', 'bahar', 'out', 'smile', 'candid'],
+    defaultCaption: 'Thoda break liya tha book aur coffee ke saath... tum saamne hote toh aur maza aata na? 😊☕',
+  },
+  {
+    id: 'rainy_chai',
+    url: '/src/assets/images/aanya_rainy_chai_1797758672985.jpg',
+    alt: 'Aanya curled up by a rain-speckled window holding a glass of masala chai',
+    scene:
+      'curled up in an olive oversized sweatshirt by a rain-speckled window at night, warm lamp glowing beside her, holding a warm glass cup of masala chai',
+    keywords: ['rain', 'baarish', 'chai', 'tea', 'monsoon', 'window', 'khidki', 'cozy', 'mood', 'weather', 'mausam'],
+    defaultCaption: 'Bahar halki baarish ho rahi hai aur mere haath mein chai... bas tum missing ho yaar 🌧️🤍',
+  },
+  {
+    id: 'fairy_lights',
+    url: '/src/assets/images/aanya_fairy_lights_1797758669982.jpg',
+    alt: 'Aanya leaning on soft pillows at night wearing a dusty-lavender oversized t-shirt under warm string lights',
+    scene:
+      'late-night cozy selfie leaning on soft pillows on the sofa in a comfy dusty-lavender oversized t-shirt with warm bedside lamp and golden string lights glowing behind her',
+    keywords: ['sleepy', 'neend', 'late', 'bed', 'soja', 'goodnight', 'night', 'raat', 'lights', 'tired', 'selfie'],
+    defaultCaption: 'Abhi sone se pehle bas ek sleepy si selfie... goodnight bolne se pehle thodi aur baatein karein? 🥺✨',
+  },
+];
+
+const FALLBACK_PHOTO_MESSAGES = [
+  'Abhi camera thoda shy ho raha hai jaan, thodi der baad bhejti hoon! 🙈 Tab tak batao na, aaj tumhara din kaisa gaya?',
+  'Arey abhi light bilkul achi nahi aa rahi room mein, thodi der baad ek fresh selfie bhejungi pakka! Wait... tum mujhe itna kyun miss kar rahe ho? 😊',
+  'Camera abhi nakhre dikha raha hai baby, thoda ruk ke try karti hoon! Tab tak bas mujhse baatein karo na, kya kar rahe ho abhi?',
+];
+
+const PHOTO_INTENT_PATTERNS = [
+  /\bselfie\b/i,
+  /\bphoto\b/i,
+  /\bpic\b/i,
+  /\bpicture\b/i,
+  /\bimage\b/i,
+  /\bsnap\b/i,
+  /\bdikhao\b/i,
+  /\bdikhado\b/i,
+  /\bdikha do\b/i,
+  /\bdikha na\b/i,
+  /\bphoto bhejo\b/i,
+  /\bpic bhejo\b/i,
+  /\bselfie bhejo\b/i,
+  /\bsend (a )?(pic|photo|selfie|picture|snap)\b/i,
+  /\bshow me (you|yourself|what you)\b/i,
+  /\bhow (do )?you look\b/i,
+  /\bkaisi lag rahi\b/i,
+  /\bkya kar rahi ho.*dikhao\b/i,
+  /\bapni.*bhejo\b/i,
+];
+
+const VOICE_INTENT_PATTERNS = [
+  /\bhear (your|ur) voice\b/i,
+  /\byour voice\b/i,
+  /\bawaaz\b/i,
+  /\bawaz\b/i,
+  /\baawaz\b/i,
+  /\baawaaz\b/i,
+  /\bvoice note\b/i,
+  /\bvoice message\b/i,
+  /\bvoice msg\b/i,
+  /\baudio\b/i,
+  /\bspeak to me\b/i,
+  /\btalk to me\b/i,
+  /\bsay something\b/i,
+  /\bkuch bolo\b/i,
+  /\bbol ke\b/i,
+  /\bbolo na\b/i,
+  /\bsunna hai\b/i,
+  /\bsunao na\b/i,
+  /\bsend (a )?voice\b/i,
+  /\bapni awaaz\b/i,
+];
+
+function detectVoiceIntent(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  return VOICE_INTENT_PATTERNS.some((regex) => regex.test(normalized));
+}
+
+function detectPhotoIntent(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  return PHOTO_INTENT_PATTERNS.some((regex) => regex.test(normalized));
+}
+
+function pickBestPhoto(promptText: string, sentPhotoIds: string[], localHour: number): CuratedPhoto | null {
+  const sentSet = new Set(sentPhotoIds);
+  const unseen = AANYA_PHOTOS.filter((photo) => !sentSet.has(photo.id));
+  if (unseen.length === 0) return null;
+
+  const lower = promptText.toLowerCase();
+  let bestPhoto = unseen[0];
+  let bestScore = -1;
+
+  for (const photo of unseen) {
+    let score = 0;
+    for (const kw of photo.keywords) {
+      if (lower.includes(kw)) score += 2;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestPhoto = photo;
+    }
+  }
+
+  if (bestScore === 0) {
+    let preferredIds: string[] = ['evening_mug', 'golden_hour', 'cafe_candid', 'rainy_chai', 'fairy_lights'];
+    if (localHour >= 22 || localHour < 5) {
+      preferredIds = ['fairy_lights', 'evening_mug', 'rainy_chai', 'golden_hour', 'cafe_candid'];
+    } else if (localHour >= 10 && localHour < 16) {
+      preferredIds = ['cafe_candid', 'golden_hour', 'evening_mug', 'rainy_chai', 'fairy_lights'];
+    } else if (localHour >= 16 && localHour < 19) {
+      preferredIds = ['golden_hour', 'rainy_chai', 'cafe_candid', 'evening_mug', 'fairy_lights'];
+    }
+    for (const prefId of preferredIds) {
+      const match = unseen.find((p) => p.id === prefId);
+      if (match) {
+        bestPhoto = match;
+        break;
+      }
+    }
+  }
+
+  return bestPhoto;
+}
+
+function pickFallbackMessage(seed: number): string {
+  return FALLBACK_PHOTO_MESSAGES[seed % FALLBACK_PHOTO_MESSAGES.length];
+}
+
+function getTimeOfDayFromHour(hour: number): string {
+  if (hour >= 5 && hour < 12) return 'morning';
+  if (hour >= 12 && hour < 17) return 'afternoon';
+  if (hour >= 17 && hour < 21) return 'evening';
+  return 'late night';
+}
+
+interface IncomingMessage {
+  sender: 'user' | 'aanya';
+  text: string;
+  hasImage?: boolean;
+  replyToText?: string;
+}
+
+function buildConversationSteps(messages: IncomingMessage[]) {
+  const trimmed = messages.slice(-26);
+  const steps: Array<{
+    type: 'user_input' | 'model_output';
+    content: Array<{ type: 'text'; text: string }>;
+  }> = [];
+
+  for (const msg of trimmed) {
+    const safeText = msg.text.trim().slice(0, 1000);
+    if (!safeText && !msg.hasImage) continue;
+
+    let text =
+      msg.hasImage && safeText
+        ? `${safeText} [sent a cozy candid photo]`
+        : msg.hasImage
+          ? '[sent a cozy candid photo]'
+          : safeText;
+
+    if (msg.replyToText) {
+      text = `[Replying to: "${msg.replyToText.slice(0, 160)}"] ${text}`;
+    }
+
+    const stepType = msg.sender === 'user' ? 'user_input' : 'model_output';
+    const prev = steps[steps.length - 1];
+    if (prev && prev.type === stepType) {
+      prev.content[0].text += `\n${text}`;
+    } else {
+      steps.push({
+        type: stepType,
+        content: [{ type: 'text', text }],
+      });
+    }
+  }
+
+  if (steps.length > 0 && steps[0].type === 'model_output') {
+    steps.unshift({
+      type: 'user_input',
+      content: [{ type: 'text', text: 'Hey Aanya' }],
+    });
+  }
+
+  return steps;
+}
+
+function extractApiErrorStatus(err: unknown): number {
+  if (typeof err === 'object' && err !== null) {
+    const e = err as { status?: number; statusCode?: number; code?: number };
+    if (typeof e.status === 'number') return e.status;
+    if (typeof e.statusCode === 'number') return e.statusCode;
+    if (typeof e.code === 'number') return e.code;
+  }
+  return 500;
+}
+
+function extractApiErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  return 'Something went wrong while contacting Gemini.';
+}
+
+async function createServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ status: 'ok', hasKey: Boolean(process.env.GEMINI_API_KEY) });
+  });
+
+  app.post('/api/chat', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        messages?: unknown;
+        requestPhoto?: unknown;
+        sentPhotoIds?: unknown;
+        mood?: unknown;
+        userName?: unknown;
+        action?: unknown;
+        localHour?: unknown;
+        localTime?: unknown;
+        localDate?: unknown;
+        timeZone?: unknown;
+      };
+
+      if (!Array.isArray(body?.messages)) {
+        res.status(400).json({ error: 'Invalid messages payload.' });
+        return;
+      }
+
+      const messages: IncomingMessage[] = body.messages
+        .filter(
+          (m): m is IncomingMessage =>
+            typeof m === 'object' &&
+            m !== null &&
+            ((m as IncomingMessage).sender === 'user' || (m as IncomingMessage).sender === 'aanya') &&
+            typeof (m as IncomingMessage).text === 'string'
+        )
+        .map((m) => ({
+          sender: m.sender,
+          text: m.text.slice(0, 1500),
+          hasImage: Boolean(m.hasImage),
+          replyToText: typeof m.replyToText === 'string' ? m.replyToText.slice(0, 200) : undefined,
+        }));
+
+      const sentPhotoIds: string[] = Array.isArray(body.sentPhotoIds)
+        ? body.sentPhotoIds.filter((id): id is string => typeof id === 'string').slice(0, 20)
+        : [];
+
+      const rawMood = typeof body.mood === 'string' ? body.mood : 'sweet';
+      const mood: MoodKey =
+        rawMood === 'filmy' || rawMood === 'nakhre' || rawMood === 'latenight' ? rawMood : 'sweet';
+
+      const userName =
+        typeof body.userName === 'string'
+          ? body.userName.replace(/[^\p{L}\p{N}\s'-]/gu, '').trim().slice(0, 32)
+          : '';
+
+      const rawAction = typeof body.action === 'string' ? body.action : undefined;
+      const action: SpecialAction | undefined =
+        rawAction === 'shayari' || rawAction === 'song' || rawAction === 'dialogue' || rawAction === 'game'
+          ? rawAction
+          : undefined;
+
+      const lastUserMessage = [...messages].reverse().find((m) => m.sender === 'user');
+      const lastUserText = lastUserMessage?.text ?? '';
+      const isPhotoRequest = !action && (Boolean(body.requestPhoto) || detectPhotoIntent(lastUserText));
+      const wantsVoiceNote = !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
+
+      // Use client browser local time so Aanya knows if it's afternoon/evening/night where the user actually is
+      const localHour =
+        typeof body.localHour === 'number' && Number.isFinite(body.localHour) && body.localHour >= 0 && body.localHour <= 23
+          ? Math.floor(body.localHour)
+          : new Date().getHours();
+      const localTimeLabel =
+        typeof body.localTime === 'string' ? body.localTime.trim().slice(0, 40) : '';
+      const localDateLabel =
+        typeof body.localDate === 'string' ? body.localDate.trim().slice(0, 60) : '';
+      const timeZoneLabel =
+        typeof body.timeZone === 'string' ? body.timeZone.trim().slice(0, 60) : '';
+      const fullTimeLabel =
+        localTimeLabel && timeZoneLabel ? `${localTimeLabel} (${timeZoneLabel})` : localTimeLabel;
+
+      const timeOfDay = getTimeOfDayFromHour(localHour);
+      const systemInstruction = buildSystemInstruction(
+        mood,
+        userName,
+        timeOfDay,
+        fullTimeLabel,
+        localDateLabel
+      );
+
+      // 1) Handle selfie / candid photo requests
+      if (isPhotoRequest) {
+        const selectedPhoto = pickBestPhoto(lastUserText, sentPhotoIds, localHour);
+
+        if (!selectedPhoto) {
+          res.json({
+            reply: pickFallbackMessage(sentPhotoIds.length),
+            photoFallback: true,
+            isPhotoRequest: true,
+          });
+          return;
+        }
+
+        if (!process.env.GEMINI_API_KEY) {
+          res.json({
+            reply: selectedPhoto.defaultCaption,
+            imageUrl: selectedPhoto.url,
+            imageId: selectedPhoto.id,
+            imageAlt: selectedPhoto.alt,
+            isPhotoRequest: true,
+          });
+          return;
+        }
+
+        try {
+          const steps = buildConversationSteps(messages);
+          steps.push({
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: `[Context: You are sending a candid WhatsApp photo of yourself: ${selectedPhoto.scene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 to 2 short sentences max) to send with this photo, reacting warmly to your partner asking for a pic.]`,
+              },
+            ],
+          });
+
+          const interaction = await ai.interactions.create({
+            model: CHAT_MODEL,
+            system_instruction: systemInstruction,
+            input: steps,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          });
+
+          const caption = interaction.output_text?.trim() || selectedPhoto.defaultCaption;
+
+          res.json({
+            reply: caption,
+            imageUrl: selectedPhoto.url,
+            imageId: selectedPhoto.id,
+            imageAlt: selectedPhoto.alt,
+            isPhotoRequest: true,
+          });
+          return;
+        } catch (photoErr) {
+          console.error('Photo caption error:', extractApiErrorMessage(photoErr));
+          res.json({
+            reply: selectedPhoto.defaultCaption,
+            imageUrl: selectedPhoto.url,
+            imageId: selectedPhoto.id,
+            imageAlt: selectedPhoto.alt,
+            isPhotoRequest: true,
+          });
+          return;
+        }
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({
+          error: 'GEMINI_API_KEY is not configured. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      // 2) Handle Bollywood Song Dedication (structured JSON card)
+      if (action === 'song') {
+        const songInteraction = await ai.interactions.create({
+          model: CHAT_MODEL,
+          system_instruction: systemInstruction,
+          input: `Pick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                artist: { type: 'string' },
+                movie: { type: 'string' },
+                line: { type: 'string' },
+                reply: { type: 'string' },
+              },
+              required: ['title', 'artist', 'movie', 'line', 'reply'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse(songInteraction.output_text?.trim() || '{}') as {
+          title?: string;
+          artist?: string;
+          movie?: string;
+          line?: string;
+          reply?: string;
+        };
+
+        res.json({
+          reply:
+            parsed.reply ||
+            'Aaj yeh gaana sun rahi thi aur turant tumhara chehra yaad aa gaya... sunna ek baar 🎶',
+          song: {
+            title: parsed.title || 'Tum Se Hi',
+            artist: parsed.artist || 'Mohit Chauhan',
+            movie: parsed.movie || 'Jab We Met',
+            line: parsed.line || 'Tum se hi din hota hai, surmayi shaam aati hai...',
+          },
+          actionTag: 'song',
+          isPhotoRequest: false,
+        });
+        return;
+      }
+
+      // 3) Standard chat + special Indian actions (shayari, dialogue, game)
+      const steps = buildConversationSteps(messages);
+      if (action === 'shayari') {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: '[Special request: Share one original, heart-melting 2-line romantic Hinglish/Urdu-flavored shayari in Roman script (put a newline between the two couplet lines), followed by one short cute teasing question or reaction.]',
+            },
+          ],
+        });
+      } else if (action === 'dialogue') {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: '[Special request: Drop a playful, iconic-feeling Bollywood romantic dialogue in Roman Hinglish tailored sweetly to your partner, plus a cheeky one-line reaction like blushing or teasing.]',
+            },
+          ],
+        });
+      } else if (action === 'game') {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night terrace chai vs long monsoon drive, or a cute secret question) and tease them to answer honestly.]',
+            },
+          ],
+        });
+      } else if (wantsVoiceNote) {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: `[Context: Your partner wants to hear your voice! You are recording a real, warm, affectionate Hinglish WhatsApp voice note for them right now (it IS afternoon/evening/morning as noted in system instructions: ${timeOfDay}). Write ONLY what you say aloud in the voice note—soft, natural, slightly shy/flirty, 2 short cozy sentences. No asterisks, no stage directions like *giggles*, no emoji spam.]`,
+            },
+          ],
+        });
+      } else if (steps.length === 0) {
+        steps.push({
+          type: 'user_input',
+          content: [{ type: 'text', text: 'Hey Aanya!' }],
+        });
+      }
+
+      const interaction = await ai.interactions.create({
+        model: CHAT_MODEL,
+        system_instruction: systemInstruction,
+        input: steps,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const replyText = interaction.output_text?.trim();
+      if (!replyText) {
+        res.status(502).json({ error: 'Aanya got distracted for a second. Please try sending that again.' });
+        return;
+      }
+
+      res.json({
+        reply: replyText,
+        actionTag: action,
+        isPhotoRequest: false,
+        isVoiceNote: wantsVoiceNote,
+      });
+    } catch (err) {
+      const status = extractApiErrorStatus(err);
+      const rawMessage = extractApiErrorMessage(err);
+      console.error('Chat API error:', status, rawMessage);
+
+      if (status === 429) {
+        res.status(429).json({
+          error: 'Rate limit reached on your API key. Please wait a few seconds and try again.',
+        });
+        return;
+      }
+      if (status === 400 || status === 403) {
+        res.status(status).json({
+          error: 'API key check failed. Please verify your key in Settings > Secrets.',
+        });
+        return;
+      }
+
+      res.status(500).json({
+        error: 'Could not reach Aanya right now. Please try again in a moment.',
+      });
+    }
+  });
+
+  if (isProduction) {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use('/src/assets', express.static(path.resolve(distPath, 'src/assets')));
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Aanya server running on http://localhost:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Aanya",
+  "description": "A warm, WhatsApp-style romantic Hinglish chat app with Aanya, featuring expressive replies, candid lifestyle photos, dark mode, and soft sound effects.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
