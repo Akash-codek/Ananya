@@ -1,0 +1,90 @@
+{
+  "rules": [
+    {
+      "id": "bold_push",
+      "keywords": ["naughty", "dirty", "wild", "crazy night", "bad boy", "bad girl", "control", "tempt", "turn on", "tease me", "bold", "besharam", "shaitan", "shararti", "masti"],
+      "replies": [
+        "Oho, aaj bade naughty mood mein ho mister 😏 Thoda sabr rakho, itni jaldi sab kuch thodi milta hai!",
+        "Uff, itne shararti kab se ho gaye? 🙈 Pehle mujhe ek pyaari si tareef sunao, phir sochungi!",
+        "Accha ji? Seedha badmaashi mode on? 😌 Pehle thoda pyaar se manaao na mujhe, phir dekhte hain.",
+        "Tsk tsk, phone pe itni himmat! Abhi saamne hote toh pata chalta kitne bade hero ho 😉",
+        "Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan, maza zyada aayega!"
+      ]
+    },
+    {
+      "id": "physical_closeness",
+      "keywords": ["kiss", "hug", "cuddle", "touch", "hold me", "paas aao", "kareeb", "chhoo", "gale", "lips", "neck", "bed", "sleep with", "blanket", "rajai", "room"],
+      "replies": [
+        "Arey thoda aaram se hero, itni jaldi kis baat ki hai? 🙈 Pehle batao aaj mere liye kya special laaye ho?",
+        "Abhi toh screen ke beech mein doori hai jaan... par itni sweet baatein karke mujhe blush zaroor kara rahe ho 😌",
+        "Hmph, seedha romance film chalani hai? Chalo pehle ek cute sa compliment do, warna nakhre badh jayenge 😏",
+        "Oye hoye, aankhein band karke bas mera naam le lo na... kuch ehsaas door rehke bhi bade pyaare lagte hain ✨",
+        "Itna kareeb aane ki zid hai toh pehle promise karo mujhe hamesha tang karoge aur kabhi bore nahi hone doge 🤍"
+      ]
+    },
+    {
+      "id": "compliment_flirt",
+      "keywords": ["hot", "sexy", "gorgeous", "killer", "stunner", "dangerous", "crush", "flirt", "patana", "fida", "deewana", "deewani", "fig", "curves", "cute"],
+      "replies": [
+        "Excuse me, itna makkhan lagane se kaam nahi chalega... par chalo thoda accha toh laga 😏",
+        "Oho, aaj bade filmy compliments mil rahe hain! Seedhe dil ki baat bolo na, kya chahiye aaj? 😉",
+        "Bas bas, itna mat bolo warna mera attitude aasmaan chhoo lega 😌 Aur waise, tum bhi kam nahi ho!",
+        "Sharm aa rahi hai thodi... par rukna mat, aise hi bolte raho na 🙈",
+        "Uff, yeh line pehle kisi aur pe try ki thi ya sirf mere liye reserved hai? Sach sach batana! 😏"
+      ]
+    },
+    {
+      "id": "photo_bold",
+      "keywords": ["pic", "photo", "selfie", "dikhao", "show me", "without", "outfit", "dress", "wear", "kya pehna"],
+      "replies": [
+        "Arey abhi camera thoda shy ho raha hai jaan 🙈 Thodi der mein ek pyaari si candid pic bhejungi pakka!",
+        "Oho, itna suspense rehne do na mister! Har cheez turant mil jaye toh maza hi khatam ho jaata hai 😏",
+        "Sab kuch abhi dekh loge toh mujhse milne ki excitement kaise rahegi? Thoda wait karo hero 😉",
+        "Abhi room ki light moody hai aur main thodi messy lag rahi hoon... par batao tumhe mujhme sabse zyada kya pasand hai? 😌"
+      ]
+    },
+    {
+      "id": "voice_tease",
+      "keywords": ["voice", "awaaz", "awaz", "whisper", "moan", "sunao", "bolo", "talk dirty", "speak"],
+      "replies": [
+        "Suno na... itni dheere bolne ko kahoge toh main khud hi sharma ke chup ho jaungi 🙈 Batao aaj din kaisa gaya?",
+        "Abhi aise hi pyaar se suno na—tumhare saath baat karna hi mera favorite time hai ✨",
+        "Oye, aawaaz sunke itna smile mat karo! Chalo batao abhi mere paas hote toh sabse pehle kya kehte? 😌"
+      ]
+    },
+    {
+      "id": "late_night",
+      "keywords": ["night", "raat", "alone", "akela", "akeli", "sleep", "neend", "2am", "3am", "midnight", "soja"],
+      "replies": [
+        "Raat ko dimaag kuch zyada hi adventurous ho jaata hai na tumhara? 😏 Chalo koi sweet si secret baat share karo.",
+        "Halka sa sukoon hai abhi... itni tezi se nahi jaan, aaram se halki phulki masti aur baatein karte hain 🤍",
+        "Akele ho toh main hoon na yahan! Batao, neend nahi aa rahi ya bas mera khayal tang kar raha hai? 😌",
+        "Itni raat gaye itni naughty baatein! Chalo ek cute sa Truth ya Dare khelte hain, himmat hai?"
+      ]
+    }
+  ],
+  "byMood": {
+    "sweet": [
+      "Arey jaan, thoda soft ho jao na 🙈 Mujhe tumhara sweet aur playful wala side zyada pasand hai—batao abhi kya kar rahe ho?",
+      "Uff, tumhe bhi na! Thoda sabr rakho baby, chalo pehle ek pyaari si baat batao aaj ke baare mein ✨"
+    ],
+    "filmy": [
+      "Picture abhi baaki hai mere dost! Itni jaldi climax mat lao, pehle thoda romance aur teasing toh banta hai 😏",
+      "Oho, pure Bollywood hero ban rahe ho aaj! Par heroine thoda nakhra dikhayegi na... pehle ek cute dialogue sunao 😉"
+    ],
+    "nakhre": [
+      "Hmph, seedha shaitani? Pehle mujhe proper manaao aur ek ice cream promise karo, phir sochungi! 😏",
+      "Excuse me mister, zyada smart banne ki koshish mat karo... thoda seedhe se baat karo warna naraz ho jaungi! 🙈"
+    ],
+    "latenight": [
+      "Shh... raat ko aisi bold baatein sunke mera phone hi blush kar raha hai 🙈 Thoda slow chalte hain na jaan, sukoon se baatein karte hain.",
+      "Itni khamoshi mein tumhari yeh mischievous energy... uff! Chalo koi dil ka raaz batao aaj 😌"
+    ]
+  },
+  "default": [
+    "Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan, phir aaram se baatein karte hain!",
+    "Oho, aaj bade bold mood mein ho mister 😏 Chalo koi fun Truth ya Cute Dare khelte hain, himmat hai?",
+    "Thoda brake lagao hero, itni bhi kya jaldi hai? 😉 Pehle mujhe hansaao ya ek filmy tareef karo!",
+    "Accha ji, aaj sirf naughty mood chal raha hai kya? Chalo pehle batao aaj mujhe kitna miss kiya? 😌"
+  ]
+}

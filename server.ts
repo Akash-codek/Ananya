@@ -21,6 +21,114 @@ const ai = new GoogleGenAI({
 
 const CHAT_MODEL = 'gemini-helium';
 
+interface FallbackRule {
+  id: string;
+  keywords: string[];
+  replies: string[];
+}
+
+interface FallbackLibrary {
+  rules: FallbackRule[];
+  byMood: Partial<Record<MoodKey, string[]>>;
+  default: string[];
+}
+
+function loadFallbackLibrary(): FallbackLibrary {
+  const candidates = [
+    path.resolve(__dirname, 'fallbackReplies.json'),
+    path.resolve(process.cwd(), 'fallbackReplies.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<FallbackLibrary>;
+        if (parsed && Array.isArray(parsed.rules) && Array.isArray(parsed.default)) {
+          return {
+            rules: parsed.rules,
+            byMood: parsed.byMood || {},
+            default: parsed.default,
+          };
+        }
+      }
+    } catch (err) {
+      console.error('Failed to read fallbackReplies.json:', extractApiErrorMessage(err));
+    }
+  }
+  return {
+    rules: [],
+    byMood: {},
+    default: [
+      'Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan, phir aaram se baatein karte hain!',
+      'Oho, aaj bade bold mood mein ho mister 😏 Chalo koi fun Truth ya Cute Dare khelte hain, himmat hai?',
+    ],
+  };
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isSafetyBlockError(rawMessage: string): boolean {
+  const lower = rawMessage.toLowerCase();
+  if (
+    lower.includes('api key') ||
+    lower.includes('api_key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return false;
+  }
+  return /safety|blocked|policy|filter|prohibited|harm|sexual|explicit|adult|nsfw|finish.?reason|recitation|no content/i.test(
+    lower
+  );
+}
+
+function pickFallbackReply(
+  library: FallbackLibrary,
+  userText: string,
+  mood: MoodKey,
+  recentAanyaTexts: string[],
+  seed: number
+): string {
+  const normalized = userText.toLowerCase().trim();
+  let bestRule: FallbackRule | null = null;
+  let bestScore = 0;
+
+  for (const rule of library.rules) {
+    let score = 0;
+    for (const kw of rule.keywords || []) {
+      const cleaned = kw.toLowerCase().trim();
+      if (!cleaned) continue;
+      if (cleaned.includes(' ')) {
+        if (normalized.includes(cleaned)) score += 3;
+      } else {
+        const boundary = new RegExp(`\\b${escapeRegex(cleaned)}\\b`, 'i');
+        if (boundary.test(normalized)) score += 2;
+      }
+    }
+    if (score > bestScore && Array.isArray(rule.replies) && rule.replies.length > 0) {
+      bestScore = score;
+      bestRule = rule;
+    }
+  }
+
+  let pool: string[] = [];
+  if (bestRule) {
+    pool = bestRule.replies;
+  } else {
+    pool = [...(library.byMood[mood] || []), ...library.default];
+  }
+  if (pool.length === 0) {
+    return 'Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan!';
+  }
+
+  const recentSet = new Set(recentAanyaTexts.slice(-6).map((t) => t.trim()));
+  const fresh = pool.filter((r) => !recentSet.has(r.trim()));
+  const candidates = fresh.length > 0 ? fresh : pool;
+  return candidates[Math.abs(seed) % candidates.length];
+}
+
 const AANYA_BASE_INSTRUCTION = `You are Aanya, a warm, witty, mischievous, and boldly flirty 24-year-old Indian girlfriend texting your partner on WhatsApp.
 
 Personality & Chemistry:
@@ -317,12 +425,20 @@ function extractApiErrorMessage(err: unknown): string {
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  const fallbackLibrary = loadFallbackLibrary();
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', hasKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
   app.post('/api/chat', async (req: Request, res: Response) => {
+    let fallbackUserText = '';
+    let fallbackMood: MoodKey = 'sweet';
+    let fallbackRecentAanyaTexts: string[] = [];
+    let fallbackSeed = Date.now();
+    let fallbackAction: SpecialAction | undefined;
+    let fallbackIsVoiceNote = false;
+
     try {
       const body = req.body as {
         messages?: unknown;
@@ -380,6 +496,14 @@ async function createServer() {
       const lastUserText = lastUserMessage?.text ?? '';
       const isPhotoRequest = !action && (Boolean(body.requestPhoto) || detectPhotoIntent(lastUserText));
       const wantsVoiceNote = !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
+
+      // Save context so safety/empty fallbacks can match the user's message cleanly
+      fallbackUserText = lastUserText;
+      fallbackMood = mood;
+      fallbackRecentAanyaTexts = messages.filter((m) => m.sender === 'aanya').map((m) => m.text);
+      fallbackSeed = messages.length + lastUserText.length;
+      fallbackAction = action;
+      fallbackIsVoiceNote = wantsVoiceNote;
 
       // Use client browser local time so Aanya knows if it's afternoon/evening/night where the user actually is
       const localHour =
@@ -586,7 +710,18 @@ async function createServer() {
 
       const replyText = interaction.output_text?.trim();
       if (!replyText) {
-        res.status(502).json({ error: 'Aanya got distracted for a second. Please try sending that again.' });
+        res.json({
+          reply: pickFallbackReply(
+            fallbackLibrary,
+            fallbackUserText,
+            fallbackMood,
+            fallbackRecentAanyaTexts,
+            fallbackSeed
+          ),
+          actionTag: action,
+          isPhotoRequest: false,
+          isVoiceNote: wantsVoiceNote,
+        });
         return;
       }
 
@@ -600,6 +735,22 @@ async function createServer() {
       const status = extractApiErrorStatus(err);
       const rawMessage = extractApiErrorMessage(err);
       console.error('Chat API error:', status, rawMessage);
+
+      if (isSafetyBlockError(rawMessage)) {
+        res.json({
+          reply: pickFallbackReply(
+            fallbackLibrary,
+            fallbackUserText,
+            fallbackMood,
+            fallbackRecentAanyaTexts,
+            fallbackSeed
+          ),
+          actionTag: fallbackAction,
+          isPhotoRequest: false,
+          isVoiceNote: fallbackIsVoiceNote,
+        });
+        return;
+      }
 
       if (status === 429) {
         res.status(429).json({
