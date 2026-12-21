@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import {
   AANYA_PROFILE,
+  AANYA_STATUS_SLIDES,
   FUN_ACTIONS,
   MOOD_OPTIONS,
   QUICK_STARTERS,
@@ -45,6 +46,7 @@ import type {
   PresenceStatus,
   ReplyQuote,
   SpecialAction,
+  StatusSlide,
 } from './types';
 import { Avatar } from './components/Avatar';
 import { EmojiPicker } from './components/EmojiPicker';
@@ -73,11 +75,25 @@ import {
 } from './utils/memory';
 import {
   MAX_CUSTOM_PHOTOS,
+  analyzeCustomPhoto,
   loadCustomAvatar,
   loadCustomPhotos,
   saveCustomAvatar,
   saveCustomPhotos,
 } from './utils/customPhotos';
+
+function formatStatusTime(timestamp?: number): string {
+  if (!timestamp) return 'Today';
+  const diffMin = Math.max(0, Math.round((Date.now() - timestamp) / 60_000));
+  if (diffMin < 2) return 'Just now';
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHours = Math.round(diffMin / 60);
+  if (diffHours < 6) return `${diffHours} ${diffHours === 1 ? 'hour' : 'hours'} ago`;
+  return new Date(timestamp).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
 
 function loadInitialMessages(): ChatMessage[] {
   try {
@@ -268,6 +284,7 @@ export default function App() {
   const chatSessionIdRef = useRef<string>(createId('chat'));
   const [callSessionId, setCallSessionId] = useState<string>('');
   const callSessionIdRef = useRef<string>('');
+  const backfilledPhotoIdsRef = useRef<Set<string>>(new Set());
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -401,6 +418,58 @@ export default function App() {
   const currentMoodMeta =
     MOOD_OPTIONS.find((m) => m.id === mood) ?? MOOD_OPTIONS[0];
 
+  const statusSlides = useMemo<StatusSlide[]>(() => {
+    if (customPhotos.length === 0) return AANYA_STATUS_SLIDES;
+    return customPhotos.map((photo) => ({
+      id: photo.id,
+      imageUrl: photo.dataUrl,
+      caption:
+        photo.statusCaption ||
+        (photo.label ? `${photo.label} vibes ✨🤍` : 'Aaj bas tumhari yaad aur yeh moment ✨🤍'),
+      timeLabel: formatStatusTime(photo.addedAt),
+    }));
+  }, [customPhotos]);
+
+  // Backfill vision descriptions & status captions for any saved custom photos missing them
+  useEffect(() => {
+    const pending = customPhotos.filter(
+      (p) => (!p.aiDescription || !p.statusCaption) && !backfilledPhotoIdsRef.current.has(p.id)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    pending.forEach((p) => backfilledPhotoIdsRef.current.add(p.id));
+
+    void (async () => {
+      const updates = new Map<string, { aiDescription?: string; statusCaption?: string }>();
+      for (const item of pending) {
+        if (cancelled) return;
+        const result = await analyzeCustomPhoto(item.dataUrl, item.label, mood, userName);
+        if (result.aiDescription || result.statusCaption) {
+          updates.set(item.id, result);
+        }
+      }
+      if (cancelled || updates.size === 0) return;
+      setCustomPhotos((prev) => {
+        const next = prev.map((photo) => {
+          const patch = updates.get(photo.id);
+          if (!patch) return photo;
+          return {
+            ...photo,
+            aiDescription: photo.aiDescription || patch.aiDescription,
+            statusCaption: photo.statusCaption || patch.statusCaption,
+          };
+        });
+        saveCustomPhotos(next);
+        return next;
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customPhotos, mood, userName]);
+
   const handleOpenStatus = useCallback(() => {
     setStatusOpen(true);
     setStatusSeen(true);
@@ -422,16 +491,24 @@ export default function App() {
     return true;
   }, []);
 
-  const handleAddCustomPhoto = useCallback(
-    (photo: CustomAanyaPhoto): boolean => {
-      const next = [photo, ...customPhotos].slice(0, MAX_CUSTOM_PHOTOS);
+  const handleAddCustomPhotos = useCallback(
+    (photos: CustomAanyaPhoto[]): boolean => {
+      if (photos.length === 0) return true;
+      const next = [...photos, ...customPhotos].slice(0, MAX_CUSTOM_PHOTOS);
       const saved = saveCustomPhotos(next);
       if (!saved) {
         setPhotoNotice('Browser storage is full—try removing an older photo first.');
         return false;
       }
+      photos.forEach((p) => backfilledPhotoIdsRef.current.add(p.id));
       setPhotoNotice(null);
       setCustomPhotos(next);
+      setStatusSeen(false);
+      try {
+        localStorage.removeItem(STORAGE_KEYS.statusSeen);
+      } catch {
+        // Ignore
+      }
       return true;
     },
     [customPhotos]
@@ -605,7 +682,11 @@ export default function App() {
           })),
           requestPhoto,
           sentPhotoIds,
-          customPhotos: customPhotos.map(({ id, label }) => ({ id, label })),
+          customPhotos: customPhotos.map(({ id, label, aiDescription }) => ({
+            id,
+            label,
+            aiDescription,
+          })),
           mood,
           userName: userName.trim(),
           memories: memoriesForTurn,
@@ -1660,8 +1741,9 @@ export default function App() {
         hasCustomAvatar={Boolean(customAvatar)}
         onUpdateAvatar={handleUpdateAvatar}
         customPhotos={customPhotos}
-        onAddCustomPhoto={handleAddCustomPhoto}
+        onAddCustomPhotos={handleAddCustomPhotos}
         onRemoveCustomPhoto={handleRemoveCustomPhoto}
+        statusCount={statusSlides.length}
         photoNotice={photoNotice}
         onClearPhotoNotice={() => setPhotoNotice(null)}
         isDark={isDark}
@@ -1690,6 +1772,7 @@ export default function App() {
       <StatusViewer
         open={statusOpen}
         avatarUrl={activeAvatarUrl}
+        slides={statusSlides}
         onClose={() => setStatusOpen(false)}
         onReplyToStatus={handleReplyToStatus}
       />

@@ -426,6 +426,7 @@ interface FallbackInteractionParams {
   system_instruction: string;
   input:
     | string
+    | Array<{ type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }>
     | Array<{
         type: 'user_input' | 'model_output';
         content: Array<{ type: 'text'; text: string }>;
@@ -970,7 +971,7 @@ function extractApiErrorMessage(err: unknown): string {
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
   const fallbackLibrary = loadFallbackLibrary();
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1086,6 +1087,112 @@ async function createServer() {
     }
   });
 
+  app.post('/api/photo-analyze', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        dataUrl?: unknown;
+        label?: unknown;
+        mood?: unknown;
+        userName?: unknown;
+      };
+      const rawDataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl : '';
+      const label = typeof body?.label === 'string' ? body.label.trim().slice(0, 80) : '';
+      const mood = normalizeMood(body?.mood);
+      const userName =
+        typeof body?.userName === 'string'
+          ? body.userName.replace(/[^\p{L}\p{N}\s'-]/gu, '').trim().slice(0, 32)
+          : '';
+
+      const match = rawDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) {
+        res.status(400).json({ error: 'Invalid image format.' });
+        return;
+      }
+
+      const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+      const base64Data = match[2];
+
+      const fallbackDescription = label
+        ? `a personal candid photo (${label})`
+        : 'a warm candid photo';
+      const fallbackCaption = label
+        ? `${label} vibes ✨🤍`
+        : 'Aaj bas tumhari yaad aur yeh moment ✨🤍';
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.json({ aiDescription: fallbackDescription, statusCaption: fallbackCaption });
+        return;
+      }
+
+      const partnerHint = userName ? ` Your partner's name is ${userName}.` : '';
+      const labelHint = label ? ` Optional user tag for this photo: "${label}".` : '';
+      const moodTone =
+        mood === 'filmy'
+          ? 'Bollywood-romantic'
+          : mood === 'nakhre'
+            ? 'playfully teasing'
+            : mood === 'latenight'
+              ? 'soft late-night poetic'
+              : mood === 'secret'
+                ? 'sweet secretive'
+                : 'warm and affectionate';
+
+      const interaction = await createInteractionWithFallback({
+        system_instruction: `You are Aanya, a warm 24-year-old Indian woman replying to your partner on WhatsApp. Speak natural Hinglish (Roman script). Keep everything strictly PG-13, affectionate, and safe. Never use stage directions in asterisks, brackets, or parentheses.`,
+        input: [
+          {
+            type: 'image',
+            mime_type: mimeType,
+            data: base64Data,
+          },
+          {
+            type: 'text',
+            text: `Look closely at this photo that represents you (Aanya).${partnerHint}${labelHint}
+Return JSON with:
+1. "aiDescription": One clear, concise plain-English sentence (under 28 words) describing the visible details in the photo (outfit/colors, expression, pose, lighting, setting/props) so you can refer to it naturally later.
+2. "statusCaption": One short, natural ${moodTone} Hinglish WhatsApp Status caption (6-14 words, max 1-2 fitting emojis) that directly matches what is visible in this specific photo.`,
+          },
+        ],
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              aiDescription: { type: 'string' },
+              statusCaption: { type: 'string' },
+            },
+            required: ['aiDescription', 'statusCaption'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(interaction.output_text || '{}') as {
+        aiDescription?: unknown;
+        statusCaption?: unknown;
+      };
+
+      const aiDescription =
+        typeof parsed.aiDescription === 'string' && parsed.aiDescription.trim()
+          ? parsed.aiDescription.trim().slice(0, 260)
+          : fallbackDescription;
+      const statusCaption =
+        typeof parsed.statusCaption === 'string' && parsed.statusCaption.trim()
+          ? parsed.statusCaption.replace(/\*[^*\n]{1,60}\*/g, '').trim().slice(0, 180)
+          : fallbackCaption;
+
+      res.json({ aiDescription, statusCaption });
+    } catch (err) {
+      console.warn('Photo analyze fallback:', extractApiErrorMessage(err));
+      res.json({
+        aiDescription: 'a warm candid photo',
+        statusCaption: 'Aaj ka mood aur thodi si yaad ✨🤍',
+      });
+    }
+  });
+
   app.post('/api/chat', async (req: Request, res: Response) => {
     let fallbackUserText = '';
     let fallbackMood: MoodKey = 'sweet';
@@ -1136,18 +1243,24 @@ async function createServer() {
         ? body.sentPhotoIds.filter((id): id is string => typeof id === 'string').slice(0, 20)
         : [];
 
-      const customPhotos: Array<{ id: string; label: string }> = Array.isArray(body.customPhotos)
+      const customPhotos: Array<{ id: string; label: string; aiDescription: string }> = Array.isArray(
+        body.customPhotos
+      )
         ? body.customPhotos
             .filter(
-              (item): item is { id: string; label?: string } =>
+              (item): item is { id: string; label?: string; aiDescription?: string } =>
                 typeof item === 'object' &&
                 item !== null &&
                 typeof (item as { id?: unknown }).id === 'string'
             )
-            .slice(0, 10)
+            .slice(0, 12)
             .map((item) => ({
               id: item.id.slice(0, 64),
               label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
+              aiDescription:
+                typeof item.aiDescription === 'string'
+                  ? item.aiDescription.trim().slice(0, 260)
+                  : '',
             }))
         : [];
 
@@ -1214,28 +1327,41 @@ async function createServer() {
         allowMemoryTag
       );
 
-      // 1) Handle selfie / candid photo requests (prefer user-uploaded custom photos first)
+      // 1) Handle selfie / candid photo requests (randomly pick from user-uploaded custom photos when present)
       if (isPhotoRequest) {
         const sentSet = new Set(sentPhotoIds);
-        const unseenCustom = customPhotos.filter((p) => !sentSet.has(p.id));
-        let chosenCustom: { id: string; label: string } | null = null;
-        if (unseenCustom.length > 0) {
+        const lastSentId = sentPhotoIds[sentPhotoIds.length - 1];
+        let chosenCustom: { id: string; label: string; aiDescription: string } | null = null;
+
+        if (customPhotos.length > 0) {
+          const unseenCustom = customPhotos.filter((p) => !sentSet.has(p.id));
+          const pool =
+            unseenCustom.length > 0
+              ? unseenCustom
+              : customPhotos.length > 1
+                ? customPhotos.filter((p) => p.id !== lastSentId)
+                : customPhotos;
+
           const lowerPrompt = lastUserText.toLowerCase();
-          let bestScore = -1;
-          for (const cp of unseenCustom) {
-            const words = cp.label.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+          let bestScore = 0;
+          let matchedCandidates: typeof pool = [];
+          for (const cp of pool) {
+            const searchable = `${cp.label} ${cp.aiDescription}`.toLowerCase();
+            const words = searchable.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
             let score = 0;
             for (const w of words) {
-              if (lowerPrompt.includes(w)) score += 2;
+              if (lowerPrompt.includes(w)) score += 1;
             }
             if (score > bestScore) {
               bestScore = score;
-              chosenCustom = cp;
+              matchedCandidates = [cp];
+            } else if (score > 0 && score === bestScore) {
+              matchedCandidates.push(cp);
             }
           }
-        } else if (customPhotos.length > 0 && sentSet.size >= customPhotos.length + AANYA_PHOTOS.length) {
-          // If custom photos exist and every photo has already been sent, wrap back cleanly to custom photos
-          chosenCustom = customPhotos[sentPhotoIds.length % customPhotos.length];
+
+          const finalPool = matchedCandidates.length > 0 ? matchedCandidates : pool;
+          chosenCustom = finalPool[Math.floor(Math.random() * finalPool.length)] ?? pool[0];
         }
 
         const selectedBuiltIn = chosenCustom
@@ -1252,9 +1378,12 @@ async function createServer() {
         }
 
         const photoScene = chosenCustom
-          ? chosenCustom.label
-            ? `a personal candid selfie of yourself (${chosenCustom.label})`
-            : 'a warm, candid personal selfie of yourself just for your partner'
+          ? chosenCustom.aiDescription && chosenCustom.label
+            ? `${chosenCustom.aiDescription} (tagged "${chosenCustom.label}")`
+            : chosenCustom.aiDescription ||
+              (chosenCustom.label
+                ? `a personal candid selfie of yourself (${chosenCustom.label})`
+                : 'a warm, candid personal selfie of yourself just for your partner')
           : selectedBuiltIn!.scene;
         const defaultCaption = chosenCustom
           ? chosenCustom.label
@@ -1291,7 +1420,7 @@ async function createServer() {
             content: [
               {
                 type: 'text',
-                text: `[Context: You are sending a candid WhatsApp photo of yourself: ${photoScene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 short sentence max) to send with this photo, reacting warmly to your partner asking for a pic.]`,
+                text: `[Context: You are sending a candid WhatsApp photo of yourself showing: ${photoScene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 short sentence max) that specifically matches what is visible in this photo while reacting warmly to your partner asking for a pic.]`,
               },
             ],
           });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, ImagePlus, Moon, Plus, RotateCcw, Sun, Trash2, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
 import { AANYA_PROFILE, MOOD_OPTIONS } from '../constants';
 import type { AanyaMood, ChatMessage, CustomAanyaPhoto } from '../types';
-import { MAX_CUSTOM_PHOTOS, compressImageFile } from '../utils/customPhotos';
+import { MAX_CUSTOM_PHOTOS, analyzeCustomPhoto, compressImageFile } from '../utils/customPhotos';
 import { Avatar } from './Avatar';
 
 interface ProfileDrawerProps {
@@ -12,8 +12,9 @@ interface ProfileDrawerProps {
   hasCustomAvatar: boolean;
   onUpdateAvatar: (dataUrl: string | null) => boolean;
   customPhotos: CustomAanyaPhoto[];
-  onAddCustomPhoto: (photo: CustomAanyaPhoto) => boolean;
+  onAddCustomPhotos: (photos: CustomAanyaPhoto[]) => boolean;
   onRemoveCustomPhoto: (id: string) => void;
+  statusCount: number;
   photoNotice?: string | null;
   onClearPhotoNotice?: () => void;
   isDark: boolean;
@@ -40,8 +41,9 @@ export function ProfileDrawer({
   hasCustomAvatar,
   onUpdateAvatar,
   customPhotos,
-  onAddCustomPhoto,
+  onAddCustomPhotos,
   onRemoveCustomPhoto,
+  statusCount,
   photoNotice,
   onClearPhotoNotice,
   isDark,
@@ -107,27 +109,43 @@ export function ProfileDrawer({
   };
 
   const handleSelfieFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (!file) return;
-    if (customPhotos.length >= MAX_CUSTOM_PHOTOS) {
+    if (files.length === 0) return;
+    const remainingSlots = MAX_CUSTOM_PHOTOS - customPhotos.length;
+    if (remainingSlots <= 0) {
       setUploadError(`You can save up to ${MAX_CUSTOM_PHOTOS} custom photos. Remove one to add another.`);
       return;
     }
+
     setUploadError(null);
     onClearPhotoNotice?.();
     setIsProcessingImage(true);
     try {
-      const dataUrl = await compressImageFile(file, 720, 0.80);
+      const selectedFiles = files.slice(0, remainingSlots);
       const cleanedLabel = photoLabelDraft.trim().slice(0, 80);
-      const photo: CustomAanyaPhoto = {
-        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        dataUrl,
-        label: cleanedLabel,
-      };
-      const saved = onAddCustomPhoto(photo);
+
+      const newPhotos = await Promise.all(
+        selectedFiles.map(async (file, idx) => {
+          const dataUrl = await compressImageFile(file, 720, 0.80);
+          const analysis = await analyzeCustomPhoto(dataUrl, cleanedLabel, mood, userName);
+          return {
+            id: `custom-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+            dataUrl,
+            label: cleanedLabel,
+            aiDescription: analysis.aiDescription,
+            statusCaption: analysis.statusCaption,
+            addedAt: Date.now(),
+          } satisfies CustomAanyaPhoto;
+        })
+      );
+
+      const saved = onAddCustomPhotos(newPhotos);
       if (saved) {
         setPhotoLabelDraft('');
+        if (files.length > remainingSlots) {
+          setUploadError(`Added ${newPhotos.length} photo(s) (max ${MAX_CUSTOM_PHOTOS} reached).`);
+        }
       } else {
         setUploadError('Browser storage is full—try deleting an older photo first.');
       }
@@ -230,7 +248,7 @@ export function ProfileDrawer({
               }}
               className="mt-3 text-xs font-medium text-[#008069] dark:text-[#00a884] hover:underline cursor-pointer"
             >
-              View status updates (3)
+              View status updates ({statusCount})
             </button>
           </div>
 
@@ -367,6 +385,7 @@ export function ProfileDrawer({
               ref={photoInputRef}
               type="file"
               accept="image/*"
+              multiple
               onChange={(e) => void handleSelfieFileChange(e)}
               className="hidden"
             />
@@ -379,7 +398,7 @@ export function ProfileDrawer({
               </span>
             </div>
             <p className="mt-1.5 text-xs text-[#667781] dark:text-[#8696a0] leading-relaxed">
-              Upload photos to personalize Aanya. When you ask for a pic in chat, she picks from these first with a fresh Hinglish caption.
+              Upload one or more photos. Aanya sends a random pic with a matching caption when you ask in chat, and uses them for her Status updates too.
             </p>
 
             {activeError && (
@@ -405,7 +424,7 @@ export function ProfileDrawer({
                 className="h-9 px-3 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1.5 hover:bg-[#008f72] disabled:opacity-45 transition-colors cursor-pointer disabled:cursor-default shrink-0"
               >
                 <ImagePlus className="w-3.5 h-3.5" />
-                <span>Add photo</span>
+                <span>{isProcessingImage ? 'Reading...' : 'Add photos'}</span>
               </button>
             </div>
 

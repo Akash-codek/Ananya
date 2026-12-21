@@ -1,7 +1,7 @@
 import { STORAGE_KEYS } from '../constants';
-import type { CustomAanyaPhoto } from '../types';
+import type { AanyaMood, CustomAanyaPhoto } from '../types';
 
-export const MAX_CUSTOM_PHOTOS = 6;
+export const MAX_CUSTOM_PHOTOS = 10;
 
 export function loadCustomAvatar(): string | null {
   try {
@@ -48,6 +48,11 @@ export function loadCustomPhotos(): CustomAanyaPhoto[] {
         id: item.id.slice(0, 64),
         dataUrl: item.dataUrl,
         label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
+        aiDescription:
+          typeof item.aiDescription === 'string' ? item.aiDescription.trim().slice(0, 260) : undefined,
+        statusCaption:
+          typeof item.statusCaption === 'string' ? item.statusCaption.trim().slice(0, 180) : undefined,
+        addedAt: typeof item.addedAt === 'number' && Number.isFinite(item.addedAt) ? item.addedAt : undefined,
       }));
   } catch {
     return [];
@@ -60,6 +65,45 @@ export function saveCustomPhotos(photos: CustomAanyaPhoto[]): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function analyzeCustomPhoto(
+  dataUrl: string,
+  label: string,
+  mood: AanyaMood,
+  userName: string
+): Promise<{ aiDescription?: string; statusCaption?: string }> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    try {
+      const response = await fetch('/api/photo-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl, label, mood, userName }),
+        signal: controller.signal,
+      });
+      if (!response.ok) return {};
+      const data = (await response.json()) as {
+        aiDescription?: unknown;
+        statusCaption?: unknown;
+      };
+      return {
+        aiDescription:
+          typeof data.aiDescription === 'string' && data.aiDescription.trim()
+            ? data.aiDescription.trim().slice(0, 260)
+            : undefined,
+        statusCaption:
+          typeof data.statusCaption === 'string' && data.statusCaption.trim()
+            ? data.statusCaption.trim().slice(0, 180)
+            : undefined,
+      };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return {};
   }
 }
 

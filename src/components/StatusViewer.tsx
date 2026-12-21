@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ChevronLeft, ChevronRight, SendHorizonal, X } from 'lucide-react';
 import { AANYA_PROFILE, AANYA_STATUS_SLIDES } from '../constants';
+import type { StatusSlide } from '../types';
 import { Avatar } from './Avatar';
 
 interface StatusViewerProps {
   open: boolean;
   avatarUrl?: string;
+  slides?: StatusSlide[];
   onClose: () => void;
   onReplyToStatus: (replyText: string, statusCaption: string) => void;
 }
@@ -13,9 +15,11 @@ interface StatusViewerProps {
 export function StatusViewer({
   open,
   avatarUrl = AANYA_PROFILE.avatarUrl,
+  slides,
   onClose,
   onReplyToStatus,
 }: StatusViewerProps) {
+  const activeSlides = slides && slides.length > 0 ? slides : AANYA_STATUS_SLIDES;
   const [index, setIndex] = useState(0);
   const [replyValue, setReplyValue] = useState('');
   const [isPaused, setIsPaused] = useState(false);
@@ -31,7 +35,7 @@ export function StatusViewer({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowRight') {
-        setIndex((prev) => (prev < AANYA_STATUS_SLIDES.length - 1 ? prev + 1 : prev));
+        setIndex((prev) => (prev < activeSlides.length - 1 ? prev + 1 : prev));
       }
       if (e.key === 'ArrowLeft') {
         setIndex((prev) => (prev > 0 ? prev - 1 : 0));
@@ -39,23 +43,29 @@ export function StatusViewer({
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  }, [activeSlides.length, open, onClose]);
+
+  useEffect(() => {
+    if (index >= activeSlides.length) {
+      setIndex(0);
+    }
+  }, [activeSlides.length, index]);
 
   useEffect(() => {
     if (!open || isPaused) return;
     const timer = window.setTimeout(() => {
-      if (index < AANYA_STATUS_SLIDES.length - 1) {
+      if (index < activeSlides.length - 1) {
         setIndex((prev) => prev + 1);
       } else {
         onClose();
       }
     }, 5500);
     return () => window.clearTimeout(timer);
-  }, [open, index, isPaused, onClose]);
+  }, [activeSlides.length, open, index, isPaused, onClose]);
 
   if (!open) return null;
 
-  const slide = AANYA_STATUS_SLIDES[index] ?? AANYA_STATUS_SLIDES[0];
+  const slide = activeSlides[index] ?? activeSlides[0];
 
   const handleReplySubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -89,7 +99,7 @@ export function StatusViewer({
         {/* Progress bars + header */}
         <div className="relative z-10 px-3 pt-3">
           <div className="flex items-center gap-1.5 mb-3">
-            {AANYA_STATUS_SLIDES.map((s, i) => (
+            {activeSlides.map((s, i) => (
               <div
                 key={s.id}
                 className="flex-1 h-[3px] rounded-full bg-white/30 overflow-hidden"
@@ -154,7 +164,7 @@ export function StatusViewer({
             type="button"
             aria-label="Next status"
             onClick={() => {
-              if (index < AANYA_STATUS_SLIDES.length - 1) {
+              if (index < activeSlides.length - 1) {
                 setIndex((prev) => prev + 1);
               } else {
                 onClose();

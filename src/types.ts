@@ -46,7 +46,7 @@ export interface ChatApiRequest {
   }>;
   requestPhoto?: boolean;
   sentPhotoIds?: string[];
-  customPhotos?: Array<{ id: string; label: string }>;
+  customPhotos?: Array<{ id: string; label: string; aiDescription?: string }>;
   mood?: AanyaMood;
   userName?: string;
   action?: SpecialAction;
@@ -62,6 +62,16 @@ export interface CustomAanyaPhoto {
   id: string;
   dataUrl: string;
   label: string;
+  aiDescription?: string;
+  statusCaption?: string;
+  addedAt?: number;
+}
+
+export interface StatusSlide {
+  id: string;
+  imageUrl: string;
+  caption: string;
+  timeLabel: string;
 }
 
 export interface ChatApiResponse {
