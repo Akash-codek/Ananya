@@ -4,7 +4,13 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  type LiveServerMessage,
+} from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1702,6 +1708,12 @@ CRITICAL — PURE SPOKEN AUDIO ONLY (NEVER READ EMOTIONS AS WORDS):
           recentMessages,
         };
 
+        const rawSilenceMs =
+          typeof msg.silenceDurationMs === 'number' && Number.isFinite(msg.silenceDurationMs)
+            ? msg.silenceDurationMs
+            : 1200;
+        const silenceDurationMs = Math.max(500, Math.min(2500, Math.round(rawSilenceMs)));
+
         const systemInstruction = buildLiveCallSystemInstruction(activeContext);
 
         sessionPromise = liveAi.live
@@ -1711,6 +1723,14 @@ CRITICAL — PURE SPOKEN AUDIO ONLY (NEVER READ EMOTIONS AS WORDS):
               responseModalities: [Modality.AUDIO],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                  endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+                  prefixPaddingMs: 250,
+                  silenceDurationMs,
+                },
+              },
               speechConfig: {
                 voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } },
               },

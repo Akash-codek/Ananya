@@ -49,6 +49,21 @@ interface VoiceCallModalProps {
   onVoiceTurn: (spokenText: string, moodOverride: AanyaMood) => Promise<VoiceCallResult>;
 }
 
+const PAUSE_GAP_STORAGE_KEY = 'aanya_pause_gap_ms_v1';
+const PAUSE_GAP_OPTIONS = [800, 1200, 1800] as const;
+
+function loadPauseGapMs(): number {
+  try {
+    const raw = Number(localStorage.getItem(PAUSE_GAP_STORAGE_KEY));
+    if (PAUSE_GAP_OPTIONS.includes(raw as (typeof PAUSE_GAP_OPTIONS)[number])) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 1200;
+}
+
 export function VoiceCallModal({
   open,
   sessionId,
@@ -72,12 +87,15 @@ export function VoiceCallModal({
   const [textDraft, setTextDraft] = useState('');
   const [showTextBox, setShowTextBox] = useState(false);
   const [isLiveMode, setIsLiveMode] = useState(false);
+  const [pauseGapMs, setPauseGapMs] = useState<number>(() => loadPauseGapMs());
+  const [micLevel, setMicLevel] = useState(0);
 
   const openRef = useRef(open);
   const sessionIdRef = useRef(sessionId);
   const micMutedRef = useRef(micMuted);
   const speakerMutedRef = useRef(speakerMuted);
   const moodRef = useRef(mood);
+  const pauseGapMsRef = useRef(pauseGapMs);
   const memoriesRef = useRef(memories);
   const recentMessagesRef = useRef(recentMessages);
   const previousMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
@@ -118,6 +136,10 @@ export function VoiceCallModal({
   useEffect(() => {
     speakerMutedRef.current = speakerMuted;
   }, [speakerMuted]);
+
+  useEffect(() => {
+    pauseGapMsRef.current = pauseGapMs;
+  }, [pauseGapMs]);
 
   useEffect(() => {
     moodRef.current = mood;
@@ -352,8 +374,9 @@ export function VoiceCallModal({
           window.clearTimeout(silenceTimerRef.current);
         }
 
-        // Wait a natural breath before sending so longer sentences don't get cut off
-        const delay = lastChunkFinal ? 1100 : 2000;
+        // Wait the user's chosen pause gap after they stop talking before sending
+        const baseGap = pauseGapMsRef.current;
+        const delay = lastChunkFinal ? baseGap : baseGap + 600;
         silenceTimerRef.current = window.setTimeout(() => {
           const captured = pendingTranscriptRef.current.trim();
           pendingTranscriptRef.current = '';
@@ -496,10 +519,15 @@ export function VoiceCallModal({
       onSpeakingChange: (speaking) => {
         if (!openRef.current || seq !== turnSeqRef.current) return;
         if (speaking) {
+          setMicLevel(0);
           setPhase('speaking');
         } else {
           setPhase(micMutedRef.current ? 'muted' : 'listening');
         }
+      },
+      onMicLevel: (level) => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        setMicLevel(level);
       },
       onInputTranscript: (chunk) => {
         if (!openRef.current || seq !== turnSeqRef.current) return;
@@ -562,6 +590,7 @@ export function VoiceCallModal({
         recentMessages: recentMessagesRef.current,
         micMuted: micMutedRef.current,
         speakerMuted: speakerMutedRef.current,
+        silenceDurationMs: pauseGapMsRef.current,
       });
     }, 350);
 
@@ -666,6 +695,22 @@ export function VoiceCallModal({
         clearSpeakWatchdog();
         stopSpeaking();
         resumeListeningAfterSpeech(seq);
+      }
+      return next;
+    });
+  };
+
+  const handleCyclePauseGap = () => {
+    setPauseGapMs((prev) => {
+      const idx = PAUSE_GAP_OPTIONS.indexOf(prev as (typeof PAUSE_GAP_OPTIONS)[number]);
+      const next = PAUSE_GAP_OPTIONS[(idx + 1) % PAUSE_GAP_OPTIONS.length];
+      try {
+        localStorage.setItem(PAUSE_GAP_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (liveModeRef.current) {
+        setNotice(`Pause gap set to ${(next / 1000).toFixed(1)}s (applies on next call).`);
       }
       return next;
     });
@@ -795,9 +840,16 @@ export function VoiceCallModal({
                   phase === 'speaking'
                     ? 'bg-[#00a884]/20'
                     : phase === 'listening'
-                      ? 'bg-white/10'
+                      ? micLevel > 0.12
+                        ? 'bg-[#00a884]/25'
+                        : 'bg-white/10'
                       : 'bg-white/5'
-                } transition-colors duration-300`}
+                } transition-transform duration-100 ease-out`}
+                style={
+                  phase === 'listening' && micLevel > 0.05
+                    ? { transform: `scale(${1 + Math.min(0.24, micLevel * 0.24)})` }
+                    : undefined
+                }
               />
             </>
           )}
@@ -888,7 +940,7 @@ export function VoiceCallModal({
 
       {/* Bottom Call Controls — always pinned inside viewport */}
       <div className="flex flex-col items-center gap-3 pb-safe shrink-0 pt-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
             onClick={handleToggleSecret}
@@ -899,6 +951,15 @@ export function VoiceCallModal({
             }`}
           >
             {isSecret ? '🤫 Chupke mode ON' : '🤫 Chupke mode'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCyclePauseGap}
+            title="How long Aanya waits after you stop speaking"
+            className="px-3 py-1.5 rounded-full text-xs font-medium border bg-white/10 border-white/15 text-white/85 hover:bg-white/20 transition-colors cursor-pointer tabular-nums"
+          >
+            Gap {(pauseGapMs / 1000).toFixed(1)}s
           </button>
 
           {phase !== 'unsupported' && (

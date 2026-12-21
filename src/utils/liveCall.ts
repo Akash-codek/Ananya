@@ -8,11 +8,13 @@ export interface LiveCallStartConfig {
   recentMessages: Array<{ sender: 'user' | 'aanya'; text: string }>;
   micMuted: boolean;
   speakerMuted: boolean;
+  silenceDurationMs?: number;
 }
 
 export interface LiveCallCallbacks {
   onReady: () => void;
   onSpeakingChange: (speaking: boolean) => void;
+  onMicLevel?: (level: number) => void;
   onInputTranscript: (chunk: string) => void;
   onOutputTranscript: (chunk: string) => void;
   onTurnComplete: () => void;
@@ -81,7 +83,10 @@ export class LiveCallClient {
   private gainNode: GainNode | null = null;
   private mediaStream: MediaStream | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private highpassNode: BiquadFilterNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
+  private lastLevelSentAt = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private nextStartTime = 0;
   private connectTimer: number | null = null;
@@ -165,6 +170,7 @@ export class LiveCallClient {
             userName: config.userName,
             memories: config.memories,
             recentMessages: config.recentMessages,
+            silenceDurationMs: config.silenceDurationMs ?? 1200,
             localHour: now.getHours(),
             localTime: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
             localDate: now.toLocaleDateString([], {
@@ -309,6 +315,21 @@ export class LiveCallClient {
     }
 
     const source = this.inputCtx.createMediaStreamSource(stream);
+
+    // Trim low fan/AC/breathing rumble (< 85 Hz) so speech stands out cleanly
+    const highpass = this.inputCtx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 85;
+    highpass.Q.value = 0.7;
+
+    // Gentle compressor lifts soft/whispered speech (Chupke mode) without clipping loud words
+    const compressor = this.inputCtx.createDynamicsCompressor();
+    compressor.threshold.value = -28;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 3;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.12;
+
     const processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
     const actualRate = this.inputCtx.sampleRate;
 
@@ -321,6 +342,23 @@ export class LiveCallClient {
       const socket = this.ws;
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       const rawChannel = event.inputBuffer.getChannelData(0);
+
+      // Compute lightweight throttled mic volume (0..1) for live visual feedback
+      if (this.callbacks.onMicLevel) {
+        const now = performance.now();
+        if (now - this.lastLevelSentAt >= 85) {
+          this.lastLevelSentAt = now;
+          let sumSq = 0;
+          for (let i = 0; i < rawChannel.length; i += 4) {
+            const s = rawChannel[i];
+            sumSq += s * s;
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, rawChannel.length / 4));
+          const level = Math.min(1, rms * 6.5);
+          this.callbacks.onMicLevel(level);
+        }
+      }
+
       const resampled = downsampleTo16k(rawChannel, actualRate);
       if (resampled.length === 0) return;
       try {
@@ -335,10 +373,14 @@ export class LiveCallClient {
       }
     };
 
-    source.connect(processor);
+    source.connect(highpass);
+    highpass.connect(compressor);
+    compressor.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(this.inputCtx.destination);
     this.sourceNode = source;
+    this.highpassNode = highpass;
+    this.compressorNode = compressor;
     this.processorNode = processor;
   }
 
@@ -463,6 +505,22 @@ export class LiveCallClient {
         // Ignore
       }
       this.processorNode = null;
+    }
+    if (this.compressorNode) {
+      try {
+        this.compressorNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.compressorNode = null;
+    }
+    if (this.highpassNode) {
+      try {
+        this.highpassNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.highpassNode = null;
     }
     if (this.sourceNode) {
       try {
