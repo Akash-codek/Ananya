@@ -93,8 +93,7 @@ export function MessageBubble({
   const hasImage = Boolean(message.imageUrl);
   const hasSong = Boolean(message.song);
   const timeLabel = formatMessageTime(message.timestamp);
-  const canSpeak =
-    !isUser && !message.isError && !message.isVoiceNote && Boolean(message.text) && Boolean(onToggleSpeak);
+  const isAanyaVoiceNote = !isUser && Boolean(message.isVoiceNote);
 
   return (
     <div
@@ -288,12 +287,12 @@ export function MessageBubble({
           </div>
         )}
 
-        {/* Aanya playable WhatsApp Voice Note Card */}
-        {!isUser && message.isVoiceNote && onToggleSpeak && (
-          <div className="mb-1.5 px-2.5 py-2 rounded-xl bg-[#f0f6f4] dark:bg-[#172429] flex items-center gap-2.5 min-w-[228px]">
+        {/* Aanya playable WhatsApp Voice Note Card (audio-only, no transcript below) */}
+        {isAanyaVoiceNote && (
+          <div className="px-2.5 py-2 rounded-xl bg-[#f0f6f4] dark:bg-[#172429] flex items-center gap-2.5 min-w-[232px]">
             <button
               type="button"
-              onClick={() => onToggleSpeak(message)}
+              onClick={() => onToggleSpeak?.(message)}
               aria-label={isSpeaking ? 'Pause voice note' : 'Play voice note'}
               className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center bg-[#00a884] hover:bg-[#008f72] text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
             >
@@ -323,8 +322,8 @@ export function MessageBubble({
                 )}
               </div>
               <div className="mt-1 flex items-center justify-between text-[11px] text-[#54656f] dark:text-[#8696a0] tabular-nums">
-                <span>Voice note</span>
-                <span>{formatDuration(message.voiceDuration || 6)}</span>
+                <span>{formatDuration(message.voiceDuration || 4)}</span>
+                <span>{timeLabel}</span>
               </div>
             </div>
           </div>
@@ -344,43 +343,15 @@ export function MessageBubble({
           </div>
         )}
 
-        {/* Main message text */}
-        {message.text && (
+        {/* Main message text (hidden for Aanya voice notes so only the audio player shows) */}
+        {message.text && !isAanyaVoiceNote && (
           <div className={`${hasImage ? 'px-1.5 pt-2 pb-1' : ''}`}>
-            <p className={`${!isUser && message.isVoiceNote ? 'text-[13.5px] text-[#54656f] dark:text-[#b4c2ca] italic' : 'text-[15px]'} leading-[1.45] whitespace-pre-wrap break-words`}>
+            <p className="text-[15px] leading-[1.45] whitespace-pre-wrap break-words">
               {message.text}
             </p>
 
-            {/* Footer row with optional voice playback and timestamp */}
-            <div className="mt-0.5 flex items-center justify-between gap-2">
-              {canSpeak ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleSpeak?.(message)}
-                  aria-label={isSpeaking ? 'Stop reading aloud' : 'Listen to message'}
-                  className="inline-flex items-center gap-1.5 py-0.5 pr-2 text-[11.5px] font-medium text-[#008069] dark:text-[#00a884] hover:opacity-80 transition-opacity cursor-pointer"
-                >
-                  {isSpeaking ? (
-                    <>
-                      <Pause className="w-3 h-3 fill-current" />
-                      <span className="inline-flex items-end gap-[2px] h-3">
-                        <span className="wave-bar w-[2px] h-2 bg-current rounded-full" style={{ animationDelay: '0ms' }} />
-                        <span className="wave-bar w-[2px] h-3 bg-current rounded-full" style={{ animationDelay: '150ms' }} />
-                        <span className="wave-bar w-[2px] h-2 bg-current rounded-full" style={{ animationDelay: '300ms' }} />
-                      </span>
-                      <span>Stop</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3 h-3 fill-current" />
-                      <span>Listen</span>
-                    </>
-                  )}
-                </button>
-              ) : (
-                <span />
-              )}
-
+            {/* Footer row with timestamp */}
+            <div className="mt-0.5 flex items-center justify-end gap-2">
               <div
                 className={`flex items-center gap-1 text-[11px] leading-none tabular-nums select-none ${
                   message.isError

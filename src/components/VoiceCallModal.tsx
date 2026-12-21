@@ -580,19 +580,17 @@ export function VoiceCallModal({
     });
     liveClientRef.current = liveClient;
 
-    ringTimerRef.current = window.setTimeout(() => {
-      if (!openRef.current || seq !== turnSeqRef.current) return;
-      void liveClient.start({
-        sessionId: sessionIdRef.current,
-        mood: activeMood,
-        userName,
-        memories: memoriesRef.current,
-        recentMessages: recentMessagesRef.current,
-        micMuted: micMutedRef.current,
-        speakerMuted: speakerMutedRef.current,
-        silenceDurationMs: pauseGapMsRef.current,
-      });
-    }, 350);
+    // Start connecting immediately in parallel with the ring chime for faster pickup
+    void liveClient.start({
+      sessionId: sessionIdRef.current,
+      mood: activeMood,
+      userName,
+      memories: memoriesRef.current,
+      recentMessages: recentMessagesRef.current,
+      micMuted: micMutedRef.current,
+      speakerMuted: speakerMutedRef.current,
+      silenceDurationMs: pauseGapMsRef.current,
+    });
 
     return () => {
       turnSeqRef.current += 1;
@@ -790,7 +788,7 @@ export function VoiceCallModal({
       role="dialog"
       aria-modal="true"
       aria-label="Voice call with Aanya"
-      className="fixed inset-0 h-[100dvh] z-50 flex flex-col items-center justify-between overflow-hidden bg-gradient-to-b from-[#0b1f1c] via-[#0b141a] to-[#081014] text-white px-5 py-5 sm:py-8 animate-message-in"
+      className="fixed inset-0 h-[100dvh] z-50 flex flex-col items-center justify-between overflow-hidden select-none bg-gradient-to-b from-[#0b1f1c] via-[#0b141a] to-[#081014] text-white px-5 py-5 sm:py-7 animate-message-in"
     >
       {/* Subtle top label & live call timer */}
       <div className="text-center shrink-0">
@@ -818,7 +816,7 @@ export function VoiceCallModal({
       </div>
 
       {/* Center portrait with subtle pulsing speaking/listening rings */}
-      <div className="flex-1 min-h-0 w-full max-w-md flex flex-col items-center justify-center gap-4 sm:gap-6 overflow-y-auto py-3">
+      <div className="flex-1 min-h-0 w-full max-w-md flex flex-col items-center justify-center gap-4 sm:gap-5 overflow-hidden py-4">
         <div className="relative flex items-center justify-center shrink-0">
           {(phase === 'calling' ||
             phase === 'preparing' ||
