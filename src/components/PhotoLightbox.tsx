@@ -6,10 +6,15 @@ import { Avatar } from './Avatar';
 
 interface PhotoLightboxProps {
   message: ChatMessage | null;
+  avatarUrl?: string;
   onClose: () => void;
 }
 
-export function PhotoLightbox({ message, onClose }: PhotoLightboxProps) {
+export function PhotoLightbox({
+  message,
+  avatarUrl = AANYA_PROFILE.avatarUrl,
+  onClose,
+}: PhotoLightboxProps) {
   useEffect(() => {
     if (!message) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -43,7 +48,7 @@ export function PhotoLightbox({ message, onClose }: PhotoLightboxProps) {
       >
         <div className="flex items-center gap-3 min-w-0">
           <Avatar
-            src={AANYA_PROFILE.avatarUrl}
+            src={avatarUrl}
             alt={AANYA_PROFILE.name}
             sizeClass="w-10 h-10"
           />

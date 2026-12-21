@@ -46,6 +46,7 @@ export interface ChatApiRequest {
   }>;
   requestPhoto?: boolean;
   sentPhotoIds?: string[];
+  customPhotos?: Array<{ id: string; label: string }>;
   mood?: AanyaMood;
   userName?: string;
   action?: SpecialAction;
@@ -57,11 +58,18 @@ export interface ChatApiRequest {
   isVoiceCall?: boolean;
 }
 
+export interface CustomAanyaPhoto {
+  id: string;
+  dataUrl: string;
+  label: string;
+}
+
 export interface ChatApiResponse {
   reply: string;
   imageUrl?: string;
   imageId?: string;
   imageAlt?: string;
+  isCustomPhoto?: boolean;
   photoFallback?: boolean;
   isPhotoRequest: boolean;
   isVoiceNote?: boolean;

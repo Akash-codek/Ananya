@@ -5,12 +5,14 @@ import { Avatar } from './Avatar';
 
 interface StatusViewerProps {
   open: boolean;
+  avatarUrl?: string;
   onClose: () => void;
   onReplyToStatus: (replyText: string, statusCaption: string) => void;
 }
 
 export function StatusViewer({
   open,
+  avatarUrl = AANYA_PROFILE.avatarUrl,
   onClose,
   onReplyToStatus,
 }: StatusViewerProps) {
@@ -108,7 +110,7 @@ export function StatusViewer({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
               <Avatar
-                src={AANYA_PROFILE.avatarUrl}
+                src={avatarUrl}
                 alt={AANYA_PROFILE.name}
                 sizeClass="w-9 h-9"
               />

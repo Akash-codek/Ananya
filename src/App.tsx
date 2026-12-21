@@ -41,6 +41,7 @@ import type {
   AanyaMood,
   ChatApiResponse,
   ChatMessage,
+  CustomAanyaPhoto,
   PresenceStatus,
   ReplyQuote,
   SpecialAction,
@@ -70,6 +71,13 @@ import {
   loadInitialMemories,
   mergeMemories,
 } from './utils/memory';
+import {
+  MAX_CUSTOM_PHOTOS,
+  loadCustomAvatar,
+  loadCustomPhotos,
+  saveCustomAvatar,
+  saveCustomPhotos,
+} from './utils/customPhotos';
 
 function loadInitialMessages(): ChatMessage[] {
   try {
@@ -215,6 +223,11 @@ export default function App() {
   const [userName, setUserName] = useState<string>(loadUserName);
   const [memories, setMemories] = useState<string[]>(() => loadInitialMemories(messages));
   const [statusSeen, setStatusSeen] = useState<boolean>(loadStatusSeen);
+  const [customAvatar, setCustomAvatar] = useState<string | null>(loadCustomAvatar);
+  const [customPhotos, setCustomPhotos] = useState<CustomAanyaPhoto[]>(loadCustomPhotos);
+  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
+
+  const activeAvatarUrl = customAvatar || AANYA_PROFILE.avatarUrl;
 
   const [inputValue, setInputValue] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -398,6 +411,48 @@ export default function App() {
     }
   }, []);
 
+  const handleUpdateAvatar = useCallback((dataUrl: string | null): boolean => {
+    const saved = saveCustomAvatar(dataUrl);
+    if (!saved) {
+      setPhotoNotice('Browser storage is full—try removing an older photo first.');
+      return false;
+    }
+    setPhotoNotice(null);
+    setCustomAvatar(dataUrl);
+    return true;
+  }, []);
+
+  const handleAddCustomPhoto = useCallback(
+    (photo: CustomAanyaPhoto): boolean => {
+      const next = [photo, ...customPhotos].slice(0, MAX_CUSTOM_PHOTOS);
+      const saved = saveCustomPhotos(next);
+      if (!saved) {
+        setPhotoNotice('Browser storage is full—try removing an older photo first.');
+        return false;
+      }
+      setPhotoNotice(null);
+      setCustomPhotos(next);
+      return true;
+    },
+    [customPhotos]
+  );
+
+  const handleRemoveCustomPhoto = useCallback(
+    (id: string) => {
+      const removed = customPhotos.find((p) => p.id === id);
+      const next = customPhotos.filter((p) => p.id !== id);
+      saveCustomPhotos(next);
+      setCustomPhotos(next);
+      setSentPhotoIds((prev) => prev.filter((photoId) => photoId !== id));
+      if (removed && customAvatar === removed.dataUrl) {
+        saveCustomAvatar(null);
+        setCustomAvatar(null);
+      }
+      setPhotoNotice(null);
+    },
+    [customAvatar, customPhotos]
+  );
+
   const handleToggleSpeak = useCallback(
     (msg: ChatMessage) => {
       if (speakingId === msg.id) {
@@ -550,6 +605,7 @@ export default function App() {
           })),
           requestPhoto,
           sentPhotoIds,
+          customPhotos: customPhotos.map(({ id, label }) => ({ id, label })),
           mood,
           userName: userName.trim(),
           memories: memoriesForTurn,
@@ -586,6 +642,11 @@ export default function App() {
           );
         }
 
+        const resolvedImageUrl =
+          data.isCustomPhoto && data.imageId
+            ? (customPhotos.find((p) => p.id === data.imageId)?.dataUrl ?? data.imageUrl)
+            : data.imageUrl;
+
         const finalReplyText = data.reply || 'Hmm, suno na... kuch kehna tha tumse 🙈';
         const replyIsVoiceNote = Boolean(data.isVoiceNote);
         const estimatedDuration = replyIsVoiceNote
@@ -598,7 +659,7 @@ export default function App() {
           text: finalReplyText,
           timestamp: Date.now(),
           status: 'read',
-          imageUrl: data.imageUrl,
+          imageUrl: resolvedImageUrl,
           imageId: data.imageId,
           imageAlt: data.imageAlt,
           song: data.song,
@@ -655,7 +716,7 @@ export default function App() {
         }
       }
     },
-    [callOpen, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
+    [callOpen, customPhotos, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
   );
 
   const stopVoiceRecorder = useCallback(() => {
@@ -1025,7 +1086,7 @@ export default function App() {
               }`}
             >
               <Avatar
-                src={AANYA_PROFILE.avatarUrl}
+                src={activeAvatarUrl}
                 alt={AANYA_PROFILE.name}
                 sizeClass="w-11 h-11"
               />
@@ -1204,7 +1265,7 @@ export default function App() {
               }`}
             >
               <Avatar
-                src={AANYA_PROFILE.avatarUrl}
+                src={activeAvatarUrl}
                 alt={AANYA_PROFILE.name}
                 sizeClass="w-9 h-9"
               />
@@ -1595,6 +1656,14 @@ export default function App() {
       <ProfileDrawer
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
+        avatarUrl={activeAvatarUrl}
+        hasCustomAvatar={Boolean(customAvatar)}
+        onUpdateAvatar={handleUpdateAvatar}
+        customPhotos={customPhotos}
+        onAddCustomPhoto={handleAddCustomPhoto}
+        onRemoveCustomPhoto={handleRemoveCustomPhoto}
+        photoNotice={photoNotice}
+        onClearPhotoNotice={() => setPhotoNotice(null)}
         isDark={isDark}
         onToggleTheme={() => setIsDark((prev) => !prev)}
         isMuted={isMuted}
@@ -1620,6 +1689,7 @@ export default function App() {
       {/* WhatsApp Status Story Viewer */}
       <StatusViewer
         open={statusOpen}
+        avatarUrl={activeAvatarUrl}
         onClose={() => setStatusOpen(false)}
         onReplyToStatus={handleReplyToStatus}
       />
@@ -1627,6 +1697,7 @@ export default function App() {
       {/* Photo Lightbox Modal */}
       <PhotoLightbox
         message={lightboxMessage}
+        avatarUrl={activeAvatarUrl}
         onClose={() => setLightboxMessage(null)}
       />
 
@@ -1636,6 +1707,7 @@ export default function App() {
         sessionId={callSessionId}
         isMuted={isMuted}
         userName={userName}
+        avatarUrl={activeAvatarUrl}
         mood={mood}
         memories={memories}
         recentMessages={messages

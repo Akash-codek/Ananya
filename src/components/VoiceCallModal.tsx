@@ -41,6 +41,7 @@ interface VoiceCallModalProps {
   sessionId?: string;
   isMuted: boolean;
   userName: string;
+  avatarUrl?: string;
   mood: AanyaMood;
   memories?: string[];
   recentMessages?: Array<{ sender: 'user' | 'aanya'; text: string }>;
@@ -69,6 +70,7 @@ export function VoiceCallModal({
   sessionId,
   isMuted,
   userName,
+  avatarUrl = AANYA_PROFILE.avatarUrl,
   mood,
   memories = [],
   recentMessages = [],
@@ -853,7 +855,7 @@ export function VoiceCallModal({
           )}
 
           <Avatar
-            src={AANYA_PROFILE.avatarUrl}
+            src={avatarUrl}
             alt={AANYA_PROFILE.name}
             sizeClass="w-28 h-28 sm:w-40 sm:h-40"
             className="relative z-10 shadow-2xl ring-2 ring-white/20"

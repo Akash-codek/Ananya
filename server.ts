@@ -1109,6 +1109,7 @@ async function createServer() {
         memories?: unknown;
         isVoiceCall?: unknown;
         sessionId?: unknown;
+        customPhotos?: unknown;
       };
 
       if (!Array.isArray(body?.messages)) {
@@ -1133,6 +1134,21 @@ async function createServer() {
 
       const sentPhotoIds: string[] = Array.isArray(body.sentPhotoIds)
         ? body.sentPhotoIds.filter((id): id is string => typeof id === 'string').slice(0, 20)
+        : [];
+
+      const customPhotos: Array<{ id: string; label: string }> = Array.isArray(body.customPhotos)
+        ? body.customPhotos
+            .filter(
+              (item): item is { id: string; label?: string } =>
+                typeof item === 'object' &&
+                item !== null &&
+                typeof (item as { id?: unknown }).id === 'string'
+            )
+            .slice(0, 10)
+            .map((item) => ({
+              id: item.id.slice(0, 64),
+              label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
+            }))
         : [];
 
       const mood: MoodKey = normalizeMood(body.mood);
@@ -1198,11 +1214,35 @@ async function createServer() {
         allowMemoryTag
       );
 
-      // 1) Handle selfie / candid photo requests
+      // 1) Handle selfie / candid photo requests (prefer user-uploaded custom photos first)
       if (isPhotoRequest) {
-        const selectedPhoto = pickBestPhoto(lastUserText, sentPhotoIds, localHour);
+        const sentSet = new Set(sentPhotoIds);
+        const unseenCustom = customPhotos.filter((p) => !sentSet.has(p.id));
+        let chosenCustom: { id: string; label: string } | null = null;
+        if (unseenCustom.length > 0) {
+          const lowerPrompt = lastUserText.toLowerCase();
+          let bestScore = -1;
+          for (const cp of unseenCustom) {
+            const words = cp.label.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+            let score = 0;
+            for (const w of words) {
+              if (lowerPrompt.includes(w)) score += 2;
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              chosenCustom = cp;
+            }
+          }
+        } else if (customPhotos.length > 0 && sentSet.size >= customPhotos.length + AANYA_PHOTOS.length) {
+          // If custom photos exist and every photo has already been sent, wrap back cleanly to custom photos
+          chosenCustom = customPhotos[sentPhotoIds.length % customPhotos.length];
+        }
 
-        if (!selectedPhoto) {
+        const selectedBuiltIn = chosenCustom
+          ? null
+          : pickBestPhoto(lastUserText, sentPhotoIds, localHour);
+
+        if (!chosenCustom && !selectedBuiltIn) {
           res.json({
             reply: pickFallbackMessage(sentPhotoIds.length),
             photoFallback: true,
@@ -1211,13 +1251,35 @@ async function createServer() {
           return;
         }
 
+        const photoScene = chosenCustom
+          ? chosenCustom.label
+            ? `a personal candid selfie of yourself (${chosenCustom.label})`
+            : 'a warm, candid personal selfie of yourself just for your partner'
+          : selectedBuiltIn!.scene;
+        const defaultCaption = chosenCustom
+          ? chosenCustom.label
+            ? `Bas tumhare liye ek candid click — ${chosenCustom.label} 🙈✨`
+            : 'Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍'
+          : selectedBuiltIn!.defaultCaption;
+
+        const basePhotoPayload = chosenCustom
+          ? {
+              imageId: chosenCustom.id,
+              imageAlt: chosenCustom.label ? `Aanya — ${chosenCustom.label}` : 'Candid photo from Aanya',
+              isCustomPhoto: true,
+              isPhotoRequest: true,
+            }
+          : {
+              imageUrl: selectedBuiltIn!.url,
+              imageId: selectedBuiltIn!.id,
+              imageAlt: selectedBuiltIn!.alt,
+              isPhotoRequest: true,
+            };
+
         if (!process.env.GEMINI_API_KEY) {
           res.json({
-            reply: selectedPhoto.defaultCaption,
-            imageUrl: selectedPhoto.url,
-            imageId: selectedPhoto.id,
-            imageAlt: selectedPhoto.alt,
-            isPhotoRequest: true,
+            reply: defaultCaption,
+            ...basePhotoPayload,
           });
           return;
         }
@@ -1229,7 +1291,7 @@ async function createServer() {
             content: [
               {
                 type: 'text',
-                text: `[Context: You are sending a candid WhatsApp photo of yourself: ${selectedPhoto.scene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 to 2 short sentences max) to send with this photo, reacting warmly to your partner asking for a pic.]`,
+                text: `[Context: You are sending a candid WhatsApp photo of yourself: ${photoScene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 short sentence max) to send with this photo, reacting warmly to your partner asking for a pic.]`,
               },
             ],
           });
@@ -1243,24 +1305,18 @@ async function createServer() {
 
           const caption =
             parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText ||
-            selectedPhoto.defaultCaption;
+            defaultCaption;
 
           res.json({
             reply: caption,
-            imageUrl: selectedPhoto.url,
-            imageId: selectedPhoto.id,
-            imageAlt: selectedPhoto.alt,
-            isPhotoRequest: true,
+            ...basePhotoPayload,
           });
           return;
         } catch (photoErr) {
           console.error('Photo caption error:', extractApiErrorMessage(photoErr));
           res.json({
-            reply: selectedPhoto.defaultCaption,
-            imageUrl: selectedPhoto.url,
-            imageId: selectedPhoto.id,
-            imageAlt: selectedPhoto.alt,
-            isPhotoRequest: true,
+            reply: defaultCaption,
+            ...basePhotoPayload,
           });
           return;
         }

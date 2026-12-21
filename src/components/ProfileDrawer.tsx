@@ -1,12 +1,21 @@
-import { useEffect, useState } from 'react';
-import { Moon, Plus, Sun, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Camera, ImagePlus, Moon, Plus, RotateCcw, Sun, Trash2, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
 import { AANYA_PROFILE, MOOD_OPTIONS } from '../constants';
-import type { AanyaMood, ChatMessage } from '../types';
+import type { AanyaMood, ChatMessage, CustomAanyaPhoto } from '../types';
+import { MAX_CUSTOM_PHOTOS, compressImageFile } from '../utils/customPhotos';
 import { Avatar } from './Avatar';
 
 interface ProfileDrawerProps {
   open: boolean;
   onClose: () => void;
+  avatarUrl: string;
+  hasCustomAvatar: boolean;
+  onUpdateAvatar: (dataUrl: string | null) => boolean;
+  customPhotos: CustomAanyaPhoto[];
+  onAddCustomPhoto: (photo: CustomAanyaPhoto) => boolean;
+  onRemoveCustomPhoto: (id: string) => void;
+  photoNotice?: string | null;
+  onClearPhotoNotice?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   isMuted: boolean;
@@ -27,6 +36,14 @@ interface ProfileDrawerProps {
 export function ProfileDrawer({
   open,
   onClose,
+  avatarUrl,
+  hasCustomAvatar,
+  onUpdateAvatar,
+  customPhotos,
+  onAddCustomPhoto,
+  onRemoveCustomPhoto,
+  photoNotice,
+  onClearPhotoNotice,
   isDark,
   onToggleTheme,
   isMuted,
@@ -45,11 +62,19 @@ export function ProfileDrawer({
 }: ProfileDrawerProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [newMemoryDraft, setNewMemoryDraft] = useState('');
+  const [photoLabelDraft, setPhotoLabelDraft] = useState('');
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setConfirmClear(false);
       setNewMemoryDraft('');
+      setPhotoLabelDraft('');
+      setUploadError(null);
+      setIsProcessingImage(false);
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -60,6 +85,60 @@ export function ProfileDrawer({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleAvatarFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+    onClearPhotoNotice?.();
+    setIsProcessingImage(true);
+    try {
+      const dataUrl = await compressImageFile(file, 400, 0.84);
+      const saved = onUpdateAvatar(dataUrl);
+      if (!saved) {
+        setUploadError('Storage is full—try removing an older photo first.');
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not update profile photo.');
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
+  const handleSelfieFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (customPhotos.length >= MAX_CUSTOM_PHOTOS) {
+      setUploadError(`You can save up to ${MAX_CUSTOM_PHOTOS} custom photos. Remove one to add another.`);
+      return;
+    }
+    setUploadError(null);
+    onClearPhotoNotice?.();
+    setIsProcessingImage(true);
+    try {
+      const dataUrl = await compressImageFile(file, 720, 0.80);
+      const cleanedLabel = photoLabelDraft.trim().slice(0, 80);
+      const photo: CustomAanyaPhoto = {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        dataUrl,
+        label: cleanedLabel,
+      };
+      const saved = onAddCustomPhoto(photo);
+      if (saved) {
+        setPhotoLabelDraft('');
+      } else {
+        setUploadError('Browser storage is full—try deleting an older photo first.');
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not add this photo.');
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
+  const activeError = uploadError || photoNotice;
 
   return (
     <div
@@ -88,8 +167,15 @@ export function ProfileDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto chat-scroll">
-          {/* Portrait card with status ring */}
+          {/* Portrait card with status ring + change photo controls */}
           <div className="flex flex-col items-center text-center px-6 py-7 bg-white dark:bg-[#111b21] border-b border-[#e9edef] dark:border-[#202c33]">
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleAvatarFileChange(e)}
+              className="hidden"
+            />
             <button
               type="button"
               onClick={() => {
@@ -100,7 +186,7 @@ export function ProfileDrawer({
               className="p-1 rounded-full ring-2 ring-[#00a884] ring-offset-2 ring-offset-white dark:ring-offset-[#111b21] hover:scale-[1.03] transition-transform cursor-pointer"
             >
               <Avatar
-                src={AANYA_PROFILE.avatarUrl}
+                src={avatarUrl}
                 alt={AANYA_PROFILE.name}
                 sizeClass="w-32 h-32"
               />
@@ -111,6 +197,31 @@ export function ProfileDrawer({
             <p className="mt-1 text-sm text-[#667781] dark:text-[#8696a0]">
               {AANYA_PROFILE.mood}
             </p>
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={isProcessingImage}
+                onClick={() => avatarInputRef.current?.click()}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] text-xs font-medium text-[#111b21] dark:text-[#e9edef] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-3.5 h-3.5 text-[#008069] dark:text-[#00a884]" />
+                <span>{isProcessingImage ? 'Saving...' : 'Change photo'}</span>
+              </button>
+              {hasCustomAvatar && (
+                <button
+                  type="button"
+                  disabled={isProcessingImage}
+                  onClick={() => {
+                    setUploadError(null);
+                    onUpdateAvatar(null);
+                  }}
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] hover:bg-[#fee4e2] dark:hover:bg-[#3f2224] text-xs font-medium text-[#54656f] dark:text-[#aebac1] hover:text-[#d92d20] dark:hover:text-[#f97066] flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -248,6 +359,115 @@ export function ProfileDrawer({
             <p className="mt-1.5 text-[15px] leading-relaxed">
               {AANYA_PROFILE.about}
             </p>
+          </div>
+
+          {/* Custom Selfie Photos */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleSelfieFileChange(e)}
+              className="hidden"
+            />
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[#008069] dark:text-[#00a884]">
+                Aanya&apos;s selfie photos
+              </p>
+              <span className="text-xs tabular-nums text-[#667781] dark:text-[#8696a0]">
+                {customPhotos.length}/{MAX_CUSTOM_PHOTOS}
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs text-[#667781] dark:text-[#8696a0] leading-relaxed">
+              Upload photos to personalize Aanya. When you ask for a pic in chat, she picks from these first with a fresh Hinglish caption.
+            </p>
+
+            {activeError && (
+              <div className="mt-2.5 px-3 py-2 rounded-lg bg-[#fff5f5] dark:bg-[#2b1f22] border border-[#f5c7c0] dark:border-[#593237] text-xs text-[#b42318] dark:text-[#ffd6d6]">
+                {activeError}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={80}
+                value={photoLabelDraft}
+                onChange={(e) => setPhotoLabelDraft(e.target.value)}
+                placeholder="Optional tag (e.g. Coffee date)"
+                aria-label="Optional photo scene or vibe tag"
+                className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+              />
+              <button
+                type="button"
+                disabled={isProcessingImage || customPhotos.length >= MAX_CUSTOM_PHOTOS}
+                onClick={() => photoInputRef.current?.click()}
+                className="h-9 px-3 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1.5 hover:bg-[#008f72] disabled:opacity-45 transition-colors cursor-pointer disabled:cursor-default shrink-0"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>Add photo</span>
+              </button>
+            </div>
+
+            {customPhotos.length > 0 && (
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {customPhotos.map((photo) => {
+                  const isCurrentAvatar = avatarUrl === photo.dataUrl;
+                  return (
+                    <div
+                      key={photo.id}
+                      className="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] group"
+                    >
+                      <img
+                        src={photo.dataUrl}
+                        alt={photo.label || 'Uploaded photo for Aanya'}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUploadError(null);
+                            const saved = onUpdateAvatar(photo.dataUrl);
+                            if (!saved) {
+                              setUploadError('Browser storage is full—try deleting an older photo first.');
+                            }
+                          }}
+                          aria-label="Use as profile pic"
+                          title={isCurrentAvatar ? 'Current profile pic' : 'Use as profile pic'}
+                          className={`w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer ${
+                            isCurrentAvatar
+                              ? 'bg-[#00a884] text-white'
+                              : 'bg-black/60 text-white hover:bg-[#00a884]'
+                          }`}
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUploadError(null);
+                            onRemoveCustomPhoto(photo.id);
+                          }}
+                          aria-label="Remove uploaded photo"
+                          title="Remove photo"
+                          className="w-7 h-7 rounded-full bg-black/60 hover:bg-[#d92d20] text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {photo.label && (
+                        <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/80 via-black/45 to-transparent">
+                          <p className="text-[10.5px] leading-tight text-white truncate">
+                            {photo.label}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Shared photos */}
