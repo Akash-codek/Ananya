@@ -19,6 +19,48 @@ const ai = new GoogleGenAI({
   },
 });
 
+// Dedicated v1beta client for TTS (gemini-3.8-flash-lite-tts requires v1beta)
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_VOICE = 'Kore';
+const TTS_CACHE_LIMIT = 40;
+const ttsCache = new Map<string, Buffer>();
+let ttsCooldownUntil = 0;
+
+function getCachedTts(key: string): Buffer | null {
+  const hit = ttsCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU order
+  ttsCache.delete(key);
+  ttsCache.set(key, hit);
+  return hit;
+}
+
+function setCachedTts(key: string, audio: Buffer): void {
+  if (ttsCache.has(key)) ttsCache.delete(key);
+  ttsCache.set(key, audio);
+  if (ttsCache.size > TTS_CACHE_LIMIT) {
+    const oldest = ttsCache.keys().next().value;
+    if (oldest) ttsCache.delete(oldest);
+  }
+}
+
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+}
+
 const CHAT_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 
 interface FallbackInteractionParams {
@@ -564,6 +606,84 @@ async function createServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', hasKey: Boolean(process.env.GEMINI_API_KEY) });
+  });
+
+  app.post('/api/tts', async (req: Request, res: Response) => {
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: 'TTS unavailable: missing API key.' });
+        return;
+      }
+
+      const body = req.body as { text?: unknown };
+      const rawText = typeof body?.text === 'string' ? body.text : '';
+      const cleanText = cleanTextForSpeech(rawText);
+      if (!cleanText) {
+        res.status(400).json({ error: 'No speakable text provided.' });
+        return;
+      }
+
+      const cacheKey = `${TTS_VOICE}:${cleanText.toLowerCase()}`;
+      const cached = getCachedTts(cacheKey);
+      if (cached) {
+        res.status(200).type('audio/wav').set('Cache-Control', 'private, max-age=86400').send(cached);
+        return;
+      }
+
+      if (Date.now() < ttsCooldownUntil) {
+        res.status(429).json({ error: 'Voice quota temporarily cooling down.' });
+        return;
+      }
+
+      const interaction = (await audioAi.interactions.create({
+        model: TTS_MODEL,
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style:
+                  'Warm, affectionate, slightly playful 24-year-old Indian woman speaking natural Hinglish like a real WhatsApp voice note. Pronounce every Hindi and English word smoothly with a soft, natural Indian accent and expressive conversational pacing.',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'hi-IN',
+              voice: TTS_VOICE,
+            },
+          ],
+        },
+        store: false,
+      } as Parameters<typeof audioAi.interactions.create>[0])) as {
+        output_audio?: { data?: string };
+      };
+
+      const audioData = interaction.output_audio?.data;
+      if (!audioData) {
+        res.status(502).json({ error: 'No audio returned by TTS.' });
+        return;
+      }
+
+      const wavBuffer = Buffer.from(audioData, 'base64');
+      setCachedTts(cacheKey, wavBuffer);
+      res.status(200).type('audio/wav').set('Cache-Control', 'private, max-age=86400').send(wavBuffer);
+    } catch (err) {
+      const status = extractApiErrorStatus(err);
+      const rawMessage = extractApiErrorMessage(err);
+      console.error('TTS API error:', status, rawMessage);
+      if (status === 429) {
+        ttsCooldownUntil = Date.now() + parseRetryDelayMs(rawMessage);
+        res.status(429).json({ error: formatRateLimitMessage(rawMessage) });
+        return;
+      }
+      res.status(500).json({ error: 'Could not generate natural voice right now.' });
+    }
   });
 
   app.post('/api/chat', async (req: Request, res: Response) => {
