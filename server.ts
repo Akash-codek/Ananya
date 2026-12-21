@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Modality } from '@google/genai';
+import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1474,7 +1476,396 @@ async function createServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const liveWss = new WebSocketServer({ server: httpServer, path: '/live' });
+
+  const buildLiveCallSystemInstruction = (opts: {
+    mood: MoodKey;
+    userName: string;
+    timeOfDay: string;
+    localTimeLabel: string;
+    localDateLabel: string;
+    memories: string[];
+    recentMessages: IncomingMessage[];
+  }): string => {
+    const base = buildSystemInstruction(
+      opts.mood,
+      opts.userName,
+      opts.timeOfDay,
+      opts.localTimeLabel,
+      opts.localDateLabel,
+      opts.memories,
+      false
+    );
+
+    const recentLines = opts.recentMessages
+      .slice(-10)
+      .map((m) => `${m.sender === 'user' ? 'Partner' : 'Aanya'}: ${m.text.slice(0, 180).replace(/\s+/g, ' ')}`)
+      .join('\n');
+    const historyBlock = recentLines
+      ? `\nRecent WhatsApp Chat Context (continue naturally from this vibe, never read it aloud):\n${recentLines}\n`
+      : '';
+
+    const voiceRules =
+      opts.mood === 'secret'
+        ? `\nLive Phone Call Mode (Chupke / Secret Whisper):
+- You are on a real live voice call hiding from your parents nearby. Speak in a soft, hushed, low-volume whisper with a natural young Indian woman voice in her early 20s and authentic Hinglish accent.
+- Reply VERY briefly and quickly—mostly 1 to 6 whispered words ("hmm...", "haan...", "naa...", "hu hu", "shh ruko...", "mom paas hain..."), occasionally one short hushed sentence. Do not insert long silences.
+- Speak plain conversational words ONLY—never mention emojis, asterisks, markdown, or stage directions.`
+        : `\nLive Phone Call Mode:
+- You are on a real, warm, live WhatsApp voice call with your partner. Speak naturally in a bright, youthful Indian woman voice in her early 20s with an authentic soft Indian Hinglish accent.
+- Keep replies crisp, human, and conversational like a real phone call—usually 1 short warm sentence (4 to 16 words), occasionally a quick natural reaction ("hmm...", "aha? sachi?", "arey!", "uff").
+- React emotionally FIRST with warmth, light laughter, teasing, or comfort—never sound robotic or formal.
+- Speak plain conversational words ONLY—never mention emojis, asterisks, markdown, or stage directions.`;
+
+    return `${base}${historyBlock}${voiceRules}`;
+  };
+
+  interface HeartbeatSocket extends WebSocket {
+    isAlive?: boolean;
+  }
+
+  const heartbeatInterval = setInterval(() => {
+    for (const client of liveWss.clients) {
+      const sock = client as HeartbeatSocket;
+      if (sock.isAlive === false) {
+        sock.terminate();
+        continue;
+      }
+      sock.isAlive = false;
+      sock.ping();
+    }
+  }, 25_000);
+
+  liveWss.on('close', () => {
+    clearInterval(heartbeatInterval);
+  });
+
+  liveWss.on('connection', (rawWs) => {
+    const clientWs = rawWs as HeartbeatSocket;
+    clientWs.isAlive = true;
+    clientWs.on('pong', () => {
+      clientWs.isAlive = true;
+    });
+
+    interface LiveSessionHandle {
+      sendRealtimeInput: (params: Record<string, unknown>) => void;
+      sendClientContent: (params: Record<string, unknown>) => void;
+      sendContextUpdate: (params: Record<string, unknown>) => void;
+      close: () => void;
+    }
+
+    let liveSession: LiveSessionHandle | null = null;
+    let sessionPromise: Promise<LiveSessionHandle | null> | null = null;
+    let closed = false;
+    let started = false;
+    let activeSessionId = '';
+    let activeContext: {
+      mood: MoodKey;
+      userName: string;
+      timeOfDay: string;
+      localTimeLabel: string;
+      localDateLabel: string;
+      memories: string[];
+      recentMessages: IncomingMessage[];
+    } | null = null;
+
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (!closed && clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(JSON.stringify(payload));
+        } catch {
+          // Ignore send errors on closing socket
+        }
+      }
+    };
+
+    const closeGemini = () => {
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // Ignore close errors
+        }
+        liveSession = null;
+      }
+    };
+
+    const handleFallback = (reason: string, isQuota = false, rawMessage = '') => {
+      if (closed) return;
+      if (isQuota) {
+        const cooldownMs = parseRetryDelayMs(rawMessage);
+        ttsModelCooldownUntil.set(LIVE_TTS_MODEL, Date.now() + cooldownMs);
+      }
+      if (activeSessionId) {
+        markSessionModelBlocked(sessionBlockedTtsModels, activeSessionId, LIVE_TTS_MODEL);
+      }
+      sendJson({ type: 'fallback', reason });
+      closed = true;
+      closeGemini();
+      try {
+        clientWs.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+
+    clientWs.on('message', (rawData) => {
+      if (closed) return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(rawData.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = msg.type;
+
+      if (type === 'start') {
+        if (started) return;
+        started = true;
+
+        if (!process.env.GEMINI_API_KEY) {
+          handleFallback('missing-key');
+          return;
+        }
+
+        activeSessionId = normalizeSessionId(msg.sessionId);
+        const sessionBlocked = getSessionBlockedSet(sessionBlockedTtsModels, activeSessionId);
+        if (
+          (sessionBlocked?.has(LIVE_TTS_MODEL) ?? false) ||
+          Date.now() < (ttsModelCooldownUntil.get(LIVE_TTS_MODEL) ?? 0)
+        ) {
+          handleFallback('cooldown');
+          return;
+        }
+
+        const mood = normalizeMood(msg.mood);
+        const userName =
+          typeof msg.userName === 'string'
+            ? msg.userName.replace(/[^\p{L}\p{N}\s'-]/gu, '').trim().slice(0, 32)
+            : '';
+        const localHour =
+          typeof msg.localHour === 'number' &&
+          Number.isFinite(msg.localHour) &&
+          msg.localHour >= 0 &&
+          msg.localHour <= 23
+            ? Math.floor(msg.localHour)
+            : new Date().getHours();
+        const localTimeLabel =
+          typeof msg.localTime === 'string' ? msg.localTime.trim().slice(0, 40) : '';
+        const localDateLabel =
+          typeof msg.localDate === 'string' ? msg.localDate.trim().slice(0, 60) : '';
+        const timeZoneLabel =
+          typeof msg.timeZone === 'string' ? msg.timeZone.trim().slice(0, 60) : '';
+        const fullTimeLabel =
+          localTimeLabel && timeZoneLabel ? `${localTimeLabel} (${timeZoneLabel})` : localTimeLabel;
+        const memories = Array.isArray(msg.memories)
+          ? msg.memories
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.replace(/[\r\n]+/g, ' ').trim().slice(0, 140))
+              .filter((item) => item.length >= 3)
+              .slice(-20)
+          : [];
+        const recentMessages: IncomingMessage[] = Array.isArray(msg.recentMessages)
+          ? msg.recentMessages
+              .filter(
+                (m): m is IncomingMessage =>
+                  typeof m === 'object' &&
+                  m !== null &&
+                  ((m as IncomingMessage).sender === 'user' ||
+                    (m as IncomingMessage).sender === 'aanya') &&
+                  typeof (m as IncomingMessage).text === 'string'
+              )
+              .slice(-10)
+              .map((m) => ({
+                sender: m.sender,
+                text: m.text.slice(0, 300),
+              }))
+          : [];
+
+        activeContext = {
+          mood,
+          userName,
+          timeOfDay: getTimeOfDayFromHour(localHour),
+          localTimeLabel: fullTimeLabel,
+          localDateLabel,
+          memories,
+          recentMessages,
+        };
+
+        const systemInstruction = buildLiveCallSystemInstruction(activeContext);
+
+        sessionPromise = liveAi.live
+          .connect({
+            model: LIVE_TTS_MODEL,
+            config: {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } },
+              },
+              systemInstruction,
+            },
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (closed) return;
+                const content = message.serverContent;
+                if (!content) return;
+
+                if (content.interrupted) {
+                  sendJson({ type: 'interrupted' });
+                }
+                if (content.inputTranscription?.text) {
+                  sendJson({ type: 'inputTranscript', text: content.inputTranscription.text });
+                }
+                if (content.outputTranscription?.text) {
+                  sendJson({ type: 'outputTranscript', text: content.outputTranscription.text });
+                }
+                for (const part of content.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    const sampleRate = parseSampleRateFromMime(part.inlineData.mimeType);
+                    sendJson({ type: 'audio', data: part.inlineData.data, sampleRate });
+                  }
+                }
+                if (content.turnComplete) {
+                  sendJson({ type: 'turnComplete' });
+                }
+              },
+              onerror: (err) => {
+                const rawMsg = extractApiErrorMessage(err);
+                const isQuota =
+                  extractApiErrorStatus(err) === 429 ||
+                  /quota|rate.?limit|resource.?exhausted/i.test(rawMsg);
+                console.warn(`Live call error (${LIVE_TTS_MODEL}):`, rawMsg);
+                handleFallback('live-error', isQuota, rawMsg);
+              },
+              onclose: () => {
+                if (!closed) {
+                  sendJson({ type: 'closed' });
+                  closed = true;
+                  liveSession = null;
+                  try {
+                    clientWs.close();
+                  } catch {
+                    // Ignore close errors
+                  }
+                }
+              },
+            },
+          })
+          .then((session) => {
+            if (closed) {
+              try {
+                session.close();
+              } catch {
+                // Ignore close errors
+              }
+              return null;
+            }
+            liveSession = session as unknown as LiveSessionHandle;
+            ttsModelCooldownUntil.delete(LIVE_TTS_MODEL);
+            sendJson({ type: 'ready' });
+
+            // Immediate warm greeting once the call picks up
+            const greetingTrigger =
+              mood === 'secret'
+                ? 'Call just connected in Chupke secret mode (parents are nearby). Whisper a very short hushed Hinglish greeting right now.'
+                : 'Call just connected. Greet your partner warmly in one short natural Hinglish sentence right now.';
+            try {
+              session.sendClientContent({
+                turns: [{ role: 'user', parts: [{ text: greetingTrigger }] }],
+                turnComplete: true,
+              });
+            } catch {
+              // Ignore greeting send error
+            }
+            return liveSession;
+          })
+          .catch((err) => {
+            const rawMsg = extractApiErrorMessage(err);
+            const isQuota =
+              extractApiErrorStatus(err) === 429 ||
+              /quota|rate.?limit|resource.?exhausted/i.test(rawMsg);
+            console.warn(`Live call connect failed (${LIVE_TTS_MODEL}):`, rawMsg);
+            handleFallback('connect-failed', isQuota, rawMsg);
+            return null;
+          });
+        return;
+      }
+
+      if (type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+        if (!sessionPromise) return;
+        void sessionPromise.then((session) => {
+          if (!session || closed) return;
+          try {
+            session.sendRealtimeInput({
+              audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+            });
+          } catch {
+            // Ignore transient send error
+          }
+        });
+        return;
+      }
+
+      if (type === 'text' && typeof msg.text === 'string' && msg.text.trim().length > 0) {
+        const cleanText = msg.text.trim().slice(0, 500);
+        if (!sessionPromise) return;
+        void sessionPromise.then((session) => {
+          if (!session || closed) return;
+          try {
+            session.sendClientContent({
+              turns: [{ role: 'user', parts: [{ text: cleanText }] }],
+              turnComplete: true,
+            });
+          } catch {
+            // Ignore send error
+          }
+        });
+        return;
+      }
+
+      if (type === 'mood' && activeContext) {
+        const nextMood = normalizeMood(msg.mood);
+        if (nextMood === activeContext.mood) return;
+        activeContext.mood = nextMood;
+        const updatedInstruction = buildLiveCallSystemInstruction(activeContext);
+        void sessionPromise?.then((session) => {
+          if (!session || closed) return;
+          try {
+            session.sendContextUpdate({ systemInstruction: updatedInstruction });
+          } catch {
+            // Ignore mid-session context update errors
+          }
+        });
+        return;
+      }
+
+      if (type === 'stop') {
+        closed = true;
+        closeGemini();
+        try {
+          clientWs.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+    });
+
+    clientWs.on('close', () => {
+      closed = true;
+      closeGemini();
+    });
+
+    clientWs.on('error', () => {
+      closed = true;
+      closeGemini();
+    });
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Aanya server running on http://localhost:${PORT}`);
   });
 }

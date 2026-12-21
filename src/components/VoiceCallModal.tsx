@@ -20,6 +20,7 @@ import {
   unlockSpeechAudio,
   type SpeechRecognitionInstance,
 } from '../utils/speech';
+import { LiveCallClient } from '../utils/liveCall';
 
 type CallPhase =
   | 'calling'
@@ -41,6 +42,8 @@ interface VoiceCallModalProps {
   isMuted: boolean;
   userName: string;
   mood: AanyaMood;
+  memories?: string[];
+  recentMessages?: Array<{ sender: 'user' | 'aanya'; text: string }>;
   onChangeMood: (mood: AanyaMood) => void;
   onClose: () => void;
   onVoiceTurn: (spokenText: string, moodOverride: AanyaMood) => Promise<VoiceCallResult>;
@@ -52,6 +55,8 @@ export function VoiceCallModal({
   isMuted,
   userName,
   mood,
+  memories = [],
+  recentMessages = [],
   onChangeMood,
   onClose,
   onVoiceTurn,
@@ -66,13 +71,20 @@ export function VoiceCallModal({
   const [notice, setNotice] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState('');
   const [showTextBox, setShowTextBox] = useState(false);
+  const [isLiveMode, setIsLiveMode] = useState(false);
 
   const openRef = useRef(open);
   const sessionIdRef = useRef(sessionId);
   const micMutedRef = useRef(micMuted);
   const speakerMutedRef = useRef(speakerMuted);
   const moodRef = useRef(mood);
+  const memoriesRef = useRef(memories);
+  const recentMessagesRef = useRef(recentMessages);
   const previousMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
+  const liveClientRef = useRef<LiveCallClient | null>(null);
+  const liveModeRef = useRef(false);
+  const liveInputBufRef = useRef('');
+  const liveOutputBufRef = useRef('');
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const timerRef = useRef<number | null>(null);
   const ringTimerRef = useRef<number | null>(null);
@@ -92,6 +104,14 @@ export function VoiceCallModal({
   }, [sessionId]);
 
   useEffect(() => {
+    memoriesRef.current = memories;
+  }, [memories]);
+
+  useEffect(() => {
+    recentMessagesRef.current = recentMessages;
+  }, [recentMessages]);
+
+  useEffect(() => {
     micMutedRef.current = micMuted;
   }, [micMuted]);
 
@@ -103,6 +123,9 @@ export function VoiceCallModal({
     moodRef.current = mood;
     if (mood !== 'secret') {
       previousMoodRef.current = mood;
+    }
+    if (liveModeRef.current && liveClientRef.current) {
+      liveClientRef.current.setMood(mood);
     }
   }, [mood]);
 
@@ -399,6 +422,12 @@ export function VoiceCallModal({
       clearSpeakWatchdog();
       stopRecognition();
       stopSpeaking();
+      liveClientRef.current?.close();
+      liveClientRef.current = null;
+      liveModeRef.current = false;
+      liveInputBufRef.current = '';
+      liveOutputBufRef.current = '';
+      setIsLiveMode(false);
       if (timerRef.current) window.clearInterval(timerRef.current);
       if (ringTimerRef.current) window.clearTimeout(ringTimerRef.current);
       timerRef.current = null;
@@ -411,6 +440,7 @@ export function VoiceCallModal({
       setAanyaCaption('');
       setNotice(null);
       setMicMuted(false);
+      setSpeakerMuted(false);
       setTextDraft('');
       setShowTextBox(false);
       setPhase('calling');
@@ -421,34 +451,123 @@ export function VoiceCallModal({
     unlockSpeechAudio();
     const seq = (turnSeqRef.current += 1);
     processingRef.current = true;
+    liveModeRef.current = false;
+    liveInputBufRef.current = '';
+    liveOutputBufRef.current = '';
+    setIsLiveMode(false);
     setPhase('calling');
     playCallRing(isMuted);
 
     const activeMood = moodRef.current;
     const namePart = userName.trim() ? ` ${userName.trim()}` : '';
-    const greeting =
+    const fallbackGreeting =
       activeMood === 'secret'
         ? 'Shhh... suno, mom paas hain... dheere bolo na.'
         : `Hello${namePart}! Arey suno, aaj kaisa raha din?`;
 
-    ringTimerRef.current = window.setTimeout(() => {
-      if (!openRef.current || seq !== turnSeqRef.current) return;
-
+    const startCallTimer = () => {
+      if (timerRef.current) return;
       setElapsedSeconds(0);
       timerRef.current = window.setInterval(() => {
         setElapsedSeconds((prev) => prev + 1);
       }, 1000);
+    };
 
-      speakWithGuard(greeting, activeMood, seq);
-    }, 850);
+    const startTurnBasedFallback = () => {
+      if (!openRef.current || seq !== turnSeqRef.current) return;
+      liveClientRef.current?.close();
+      liveClientRef.current = null;
+      liveModeRef.current = false;
+      setIsLiveMode(false);
+      startCallTimer();
+      speakWithGuard(fallbackGreeting, moodRef.current, seq);
+    };
+
+    const liveClient = new LiveCallClient({
+      onReady: () => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        liveModeRef.current = true;
+        setIsLiveMode(true);
+        processingRef.current = false;
+        setNotice(null);
+        startCallTimer();
+        setPhase(micMutedRef.current ? 'muted' : 'listening');
+      },
+      onSpeakingChange: (speaking) => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        if (speaking) {
+          setPhase('speaking');
+        } else {
+          setPhase(micMutedRef.current ? 'muted' : 'listening');
+        }
+      },
+      onInputTranscript: (chunk) => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        if (liveOutputBufRef.current) {
+          liveOutputBufRef.current = '';
+        }
+        liveInputBufRef.current = `${liveInputBufRef.current} ${chunk}`.replace(/\s+/g, ' ').trim();
+        setLiveDraftText(liveInputBufRef.current);
+      },
+      onOutputTranscript: (chunk) => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        if (liveInputBufRef.current) {
+          setLastUserText(liveInputBufRef.current);
+          liveInputBufRef.current = '';
+          setLiveDraftText('');
+        }
+        liveOutputBufRef.current = `${liveOutputBufRef.current} ${chunk}`.replace(/\s+/g, ' ').trim();
+        setAanyaCaption(liveOutputBufRef.current);
+      },
+      onTurnComplete: () => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        if (liveInputBufRef.current) {
+          setLastUserText(liveInputBufRef.current);
+          liveInputBufRef.current = '';
+          setLiveDraftText('');
+        }
+        liveOutputBufRef.current = '';
+      },
+      onInterrupted: () => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        liveOutputBufRef.current = '';
+        setPhase(micMutedRef.current ? 'muted' : 'listening');
+      },
+      onFallback: () => {
+        startTurnBasedFallback();
+      },
+      onClosed: () => {
+        if (!openRef.current || seq !== turnSeqRef.current) return;
+        setNotice('Live call ended—tap End & call again.');
+      },
+    });
+    liveClientRef.current = liveClient;
+
+    ringTimerRef.current = window.setTimeout(() => {
+      if (!openRef.current || seq !== turnSeqRef.current) return;
+      void liveClient.start({
+        sessionId: sessionIdRef.current,
+        mood: activeMood,
+        userName,
+        memories: memoriesRef.current,
+        recentMessages: recentMessagesRef.current,
+        micMuted: micMutedRef.current,
+        speakerMuted: speakerMutedRef.current,
+      });
+    }, 350);
 
     return () => {
       turnSeqRef.current += 1;
       clearSpeakWatchdog();
       stopRecognition();
       stopSpeaking();
+      liveClientRef.current?.close();
+      liveClientRef.current = null;
+      liveModeRef.current = false;
       if (timerRef.current) window.clearInterval(timerRef.current);
       if (ringTimerRef.current) window.clearTimeout(ringTimerRef.current);
+      timerRef.current = null;
+      ringTimerRef.current = null;
     };
   }, [open, isMuted, userName, clearSpeakWatchdog, speakWithGuard, stopRecognition]);
 
@@ -457,12 +576,26 @@ export function VoiceCallModal({
     clearSpeakWatchdog();
     stopRecognition();
     stopSpeaking();
+    liveClientRef.current?.close();
+    liveClientRef.current = null;
+    liveModeRef.current = false;
+    setIsLiveMode(false);
     playCallEnd(isMuted);
     onClose();
   }, [clearSpeakWatchdog, isMuted, onClose, stopRecognition]);
 
   const handleInterruptAndTalk = useCallback(() => {
     unlockSpeechAudio();
+    if (liveModeRef.current && liveClientRef.current) {
+      liveClientRef.current.stopPlaybackQueue();
+      liveOutputBufRef.current = '';
+      if (micMutedRef.current) {
+        setMicMuted(false);
+        liveClientRef.current.setMicMuted(false);
+      }
+      setPhase('listening');
+      return;
+    }
     turnSeqRef.current += 1;
     clearSpeakWatchdog();
     stopSpeaking();
@@ -488,6 +621,11 @@ export function VoiceCallModal({
     unlockSpeechAudio();
     setMicMuted((prev) => {
       const next = !prev;
+      if (liveModeRef.current && liveClientRef.current) {
+        liveClientRef.current.setMicMuted(next);
+        setPhase(next ? 'muted' : 'listening');
+        return next;
+      }
       if (next) {
         stopRecognition();
         pendingTranscriptRef.current = '';
@@ -510,6 +648,10 @@ export function VoiceCallModal({
     unlockSpeechAudio();
     setSpeakerMuted((prev) => {
       const next = !prev;
+      if (liveModeRef.current && liveClientRef.current) {
+        liveClientRef.current.setSpeakerMuted(next);
+        return next;
+      }
       if (next && (phase === 'speaking' || phase === 'preparing')) {
         const seq = turnSeqRef.current;
         clearSpeakWatchdog();
@@ -534,6 +676,14 @@ export function VoiceCallModal({
     unlockSpeechAudio();
     const cleaned = textDraft.trim();
     if (!cleaned) return;
+    if (liveModeRef.current && liveClientRef.current) {
+      liveOutputBufRef.current = '';
+      setLastUserText(cleaned);
+      setLiveDraftText('');
+      setTextDraft('');
+      liveClientRef.current.sendText(cleaned);
+      return;
+    }
     if (phase === 'preparing' || phase === 'speaking') {
       turnSeqRef.current += 1;
       clearSpeakWatchdog();
@@ -591,7 +741,13 @@ export function VoiceCallModal({
       {/* Subtle top label & live call timer */}
       <div className="text-center shrink-0">
         <p className="text-xs font-medium tracking-wide text-[#7ce5ca]">
-          {isSecret ? 'Chupke secret call 🤫' : 'Aanya voice call'}
+          {isSecret
+            ? isLiveMode
+              ? 'Live · Chupke secret call 🤫'
+              : 'Chupke secret call 🤫'
+            : isLiveMode
+              ? 'Live voice call'
+              : 'Aanya voice call'}
         </p>
         <h2 className="mt-1 text-2xl sm:text-3xl font-semibold font-display tracking-tight">
           {AANYA_PROFILE.name}
@@ -682,7 +838,7 @@ export function VoiceCallModal({
               <span>Tap to speak</span>
             </button>
           )}
-          {phase === 'listening' && liveDraftText.trim().length > 0 && (
+          {!isLiveMode && phase === 'listening' && liveDraftText.trim().length > 0 && (
             <button
               type="button"
               onClick={handleSendPendingNow}

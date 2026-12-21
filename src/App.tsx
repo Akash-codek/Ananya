@@ -1637,6 +1637,11 @@ export default function App() {
         isMuted={isMuted}
         userName={userName}
         mood={mood}
+        memories={memories}
+        recentMessages={messages
+          .filter((m) => !m.isError)
+          .slice(-10)
+          .map((m) => ({ sender: m.sender, text: m.text }))}
         onChangeMood={setMood}
         onClose={() => {
           callHistoryRef.current = [];
