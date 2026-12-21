@@ -127,7 +127,13 @@ function loadInitialMuted(): boolean {
 function loadInitialMood(): AanyaMood {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.mood);
-    if (saved === 'sweet' || saved === 'filmy' || saved === 'nakhre' || saved === 'latenight') {
+    if (
+      saved === 'sweet' ||
+      saved === 'filmy' ||
+      saved === 'nakhre' ||
+      saved === 'latenight' ||
+      saved === 'secret'
+    ) {
       return saved;
     }
   } catch {
@@ -244,6 +250,7 @@ export default function App() {
   const recordingTimerRef = useRef<number | null>(null);
   const voiceDraftRef = useRef('');
   const recordingSecondsRef = useRef(0);
+  const callHistoryRef = useRef<Array<{ sender: 'user' | 'aanya'; text: string }>>([]);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -397,10 +404,11 @@ export default function App() {
       setSpeakingId(msg.id);
       speakAsAanya(msg.text, {
         muted: false,
+        mood,
         onEnd: () => setSpeakingId(null),
       });
     },
-    [speakingId]
+    [mood, speakingId]
   );
 
   const handleReact = useCallback((messageId: string, emoji: string) => {
@@ -606,6 +614,7 @@ export default function App() {
           setSpeakingId(replyMessage.id);
           speakAsAanya(replyMessage.text, {
             muted: false,
+            mood,
             onEnd: () => setSpeakingId((cur) => (cur === replyMessage.id ? null : cur)),
           });
         }
@@ -757,13 +766,80 @@ export default function App() {
   }, [sendMessage, stopVoiceRecorder]);
 
   const handleVoiceCallTurn = useCallback(
-    async (spokenText: string): Promise<string | null> => {
-      return sendMessage(spokenText, {
-        isVoiceNote: true,
-        skipAutoSpeak: true,
+    async (spokenText: string, moodOverride: AanyaMood): Promise<string | null> => {
+      const trimmed = spokenText.trim();
+      if (!trimmed) return null;
+
+      const quickFacts = extractQuickMemoriesFromText(trimmed);
+      const memoriesForTurn =
+        quickFacts.length > 0 ? mergeMemories(memories, quickFacts) : memories;
+      if (quickFacts.length > 0) {
+        setMemories((prev) => mergeMemories(prev, quickFacts));
+      }
+
+      const recentChatContext = messages
+        .filter((m) => !m.isError)
+        .slice(-10)
+        .map((m) => ({
+          sender: m.sender,
+          text: m.text,
+          hasImage: Boolean(m.imageUrl),
+          replyToText: m.replyTo?.text,
+        }));
+
+      const nextCallHistory = [
+        ...callHistoryRef.current.slice(-16),
+        { sender: 'user' as const, text: trimmed },
+      ];
+
+      const now = new Date();
+      const timeZone =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : undefined;
+
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [...recentChatContext, ...nextCallHistory],
+          mood: moodOverride,
+          userName: userName.trim(),
+          memories: memoriesForTurn,
+          isVoiceCall: true,
+          localHour: now.getHours(),
+          localTime: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+          localDate: now.toLocaleDateString([], {
+            weekday: 'long',
+            month: 'long',
+            day: 'numeric',
+          }),
+          timeZone,
+        }),
       });
+
+      const data = (await response.json()) as Partial<ChatApiResponse> & {
+        error?: string;
+      };
+
+      if (!response.ok || !data.reply) {
+        return null;
+      }
+
+      if (Array.isArray(data.memoryUpdates) && data.memoryUpdates.length > 0) {
+        const updates = data.memoryUpdates;
+        setMemories((prev) => mergeMemories(prev, updates));
+      }
+
+      // Keep voice call turns inside the call session only (never added to main chat)
+      callHistoryRef.current = [
+        ...nextCallHistory,
+        { sender: 'aanya' as const, text: data.reply },
+      ].slice(-18);
+
+      return data.reply;
     },
-    [sendMessage]
+    [memories, messages, userName]
   );
 
   const handleSubmit = (e: FormEvent) => {
@@ -990,6 +1066,8 @@ export default function App() {
                     type="button"
                     onClick={() => setMood(option.id)}
                     className={`px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
+                      option.id === 'secret' ? 'col-span-2 ' : ''
+                    }${
                       active
                         ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
                         : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
@@ -1528,7 +1606,12 @@ export default function App() {
         open={callOpen}
         isMuted={isMuted}
         userName={userName}
-        onClose={() => setCallOpen(false)}
+        mood={mood}
+        onChangeMood={setMood}
+        onClose={() => {
+          callHistoryRef.current = [];
+          setCallOpen(false);
+        }}
         onVoiceTurn={handleVoiceCallTurn}
       />
     </div>

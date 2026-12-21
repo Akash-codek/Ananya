@@ -52,6 +52,7 @@ export const MOOD_OPTIONS: Array<{
   { id: 'filmy', label: 'Filmy', sublabel: 'Bollywood romance', emoji: '🎬' },
   { id: 'nakhre', label: 'Nakhre', sublabel: 'Cute pouty teasing', emoji: '😌' },
   { id: 'latenight', label: '2 AM', sublabel: 'Shayari & deep talks', emoji: '🌙' },
+  { id: 'secret', label: 'Chupke', sublabel: 'Low voice & short hushed replies', emoji: '🤫' },
 ];
 
 export const REACTION_EMOJIS = ['❤️', '🥰', '😂', '🙈', '🥹', '🌹'] as const;

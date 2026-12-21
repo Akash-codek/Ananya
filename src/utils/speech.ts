@@ -1,6 +1,10 @@
+import type { AanyaMood } from '../types';
+
 export interface SpeechRecognitionResultLike {
   isFinal: boolean;
-  0: { transcript: string };
+  length: number;
+  0: { transcript: string; confidence?: number };
+  [index: number]: { transcript: string; confidence?: number };
 }
 
 export interface SpeechRecognitionEventLike {
@@ -45,13 +49,29 @@ export function isSpeechSynthesisSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
-// Client-side cache of generated natural Hinglish WAV clips (replays are instant & use 0 API calls)
+// Client-side cache of generated natural Hinglish audio clips (replays are instant & use 0 API calls)
 const AUDIO_CACHE_LIMIT = 30;
+const PCM_SAMPLE_RATE = 24000;
 const audioUrlCache = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
 let activeAbort: AbortController | null = null;
 let activeFinish: (() => void) | null = null;
+let activeCtx: AudioContext | null = null;
+let activeSources: AudioBufferSourceNode[] = [];
+let streamDrainTimer: number | null = null;
 let playSequence = 0;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!activeCtx || activeCtx.state === 'closed') {
+    activeCtx = new Ctor({ sampleRate: PCM_SAMPLE_RATE });
+  }
+  return activeCtx;
+}
 
 function getCachedAudioUrl(key: string): string | null {
   const url = audioUrlCache.get(key);
@@ -86,13 +106,67 @@ function cleanTextForSpeech(text: string): string {
     .trim();
 }
 
+function buildWavBlobFromPcm(pcmChunks: Uint8Array[]): Blob {
+  let totalBytes = 0;
+  for (const chunk of pcmChunks) totalBytes += chunk.byteLength;
+  const usableBytes = totalBytes - (totalBytes % 2);
+  const buffer = new ArrayBuffer(44 + usableBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + usableBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, PCM_SAMPLE_RATE, true);
+  view.setUint32(28, PCM_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, usableBytes, true);
+
+  const out = new Uint8Array(buffer, 44);
+  let offset = 0;
+  for (const chunk of pcmChunks) {
+    if (offset >= usableBytes) break;
+    const copyLen = Math.min(chunk.byteLength, usableBytes - offset);
+    out.set(chunk.subarray(0, copyLen), offset);
+    offset += copyLen;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
 export function stopSpeaking(): void {
   playSequence += 1;
+
+  if (streamDrainTimer !== null) {
+    window.clearTimeout(streamDrainTimer);
+    streamDrainTimer = null;
+  }
 
   if (activeAbort) {
     activeAbort.abort();
     activeAbort = null;
   }
+
+  for (const node of activeSources) {
+    try {
+      node.onended = null;
+      node.stop();
+    } catch {
+      // Ignore already stopped sources
+    }
+  }
+  activeSources = [];
 
   if (activeAudio) {
     activeAudio.onplay = null;
@@ -117,6 +191,7 @@ export function stopSpeaking(): void {
 function speakWithBrowserFallback(
   cleanText: string,
   seq: number,
+  mood: AanyaMood,
   onStart?: () => void,
   finish?: () => void
 ): void {
@@ -143,8 +218,9 @@ function speakWithBrowserFallback(
 
   if (preferredVoice) utterance.voice = preferredVoice;
   utterance.lang = preferredVoice?.lang || 'hi-IN';
-  utterance.rate = 0.96;
-  utterance.pitch = 1.04;
+  utterance.rate = mood === 'secret' ? 0.9 : 0.96;
+  utterance.pitch = mood === 'secret' ? 0.98 : 1.06;
+  utterance.volume = mood === 'secret' ? 0.55 : 1;
 
   utterance.onstart = () => {
     if (seq === playSequence) onStart?.();
@@ -202,10 +278,131 @@ function playBlobUrl(
   });
 }
 
+async function streamPcmSpeech(
+  cleanText: string,
+  mood: AanyaMood,
+  cacheKey: string,
+  seq: number,
+  controller: AbortController,
+  onStart: (() => void) | undefined,
+  finish: () => void
+): Promise<boolean> {
+  const ctx = getAudioContext();
+  if (!ctx) return false;
+
+  if (ctx.state === 'suspended') {
+    try {
+      await ctx.resume();
+    } catch {
+      return false;
+    }
+  }
+
+  const response = await fetch('/api/tts/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: cleanText, mood }),
+    signal: controller.signal,
+  });
+
+  if (seq !== playSequence) return true;
+  if (!response.ok || !response.body) return false;
+
+  const reader = response.body.getReader();
+  const collectedChunks: Uint8Array[] = [];
+  let leftover: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+  let nextPlayTime = ctx.currentTime + 0.04;
+  let started = false;
+  let totalSamples = 0;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (seq !== playSequence) {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore
+      }
+      return true;
+    }
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+
+    collectedChunks.push(value);
+
+    // Combine with any trailing single byte to stay aligned on 16-bit PCM frames
+    let merged: Uint8Array<ArrayBufferLike>;
+    if (leftover.byteLength > 0) {
+      merged = new Uint8Array(leftover.byteLength + value.byteLength);
+      merged.set(leftover, 0);
+      merged.set(value, leftover.byteLength);
+    } else {
+      merged = value;
+    }
+
+    const usableLen = merged.byteLength - (merged.byteLength % 2);
+    if (usableLen < 2) {
+      leftover = merged;
+      continue;
+    }
+    leftover = merged.subarray(usableLen);
+
+    const frameCount = usableLen / 2;
+    const view = new DataView(merged.buffer, merged.byteOffset, usableLen);
+    const audioBuffer = ctx.createBuffer(1, frameCount, PCM_SAMPLE_RATE);
+    const channelData = audioBuffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i += 1) {
+      channelData[i] = view.getInt16(i * 2, true) / 32768;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(ctx.destination);
+
+    const startAt = Math.max(ctx.currentTime + 0.015, nextPlayTime);
+    source.start(startAt);
+    nextPlayTime = startAt + audioBuffer.duration;
+    totalSamples += frameCount;
+
+    activeSources.push(source);
+    source.onended = () => {
+      const idx = activeSources.indexOf(source);
+      if (idx !== -1) activeSources.splice(idx, 1);
+    };
+
+    if (!started) {
+      started = true;
+      onStart?.();
+    }
+  }
+
+  if (totalSamples === 0) return false;
+
+  // Save as WAV Blob URL so replays are instant with 0 API calls
+  try {
+    const wavBlob = buildWavBlobFromPcm(collectedChunks);
+    setCachedAudioUrl(cacheKey, URL.createObjectURL(wavBlob));
+  } catch {
+    // Ignore cache failure
+  }
+
+  const remainingMs = Math.max(0, Math.ceil((nextPlayTime - ctx.currentTime) * 1000) + 60);
+  streamDrainTimer = window.setTimeout(() => {
+    streamDrainTimer = null;
+    if (seq === playSequence) {
+      activeSources = [];
+      finish();
+    }
+  }, remainingMs);
+
+  return true;
+}
+
 export function speakAsAanya(
   text: string,
   options?: {
     muted?: boolean;
+    mood?: AanyaMood;
     onStart?: () => void;
     onEnd?: () => void;
   }
@@ -223,6 +420,7 @@ export function speakAsAanya(
     return;
   }
 
+  const mood: AanyaMood = options?.mood ?? 'sweet';
   const seq = playSequence;
   let finished = false;
   const finish = () => {
@@ -233,11 +431,11 @@ export function speakAsAanya(
   };
   activeFinish = finish;
 
-  const cacheKey = cleanText.toLowerCase();
+  const cacheKey = `${mood}:${cleanText.toLowerCase()}`;
   const cachedUrl = getCachedAudioUrl(cacheKey);
   if (cachedUrl) {
     playBlobUrl(cachedUrl, seq, options?.onStart, finish, () => {
-      speakWithBrowserFallback(cleanText, seq, options?.onStart, finish);
+      speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
     });
     return;
   }
@@ -247,10 +445,27 @@ export function speakAsAanya(
 
   void (async () => {
     try {
+      // 1) Fast streaming PCM path — starts speaking on the very first chunk!
+      const streamed = await streamPcmSpeech(
+        cleanText,
+        mood,
+        cacheKey,
+        seq,
+        controller,
+        options?.onStart,
+        finish
+      );
+      if (seq !== playSequence) return;
+      if (streamed) {
+        if (activeAbort === controller) activeAbort = null;
+        return;
+      }
+
+      // 2) Unary WAV fallback
       const response = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cleanText }),
+        body: JSON.stringify({ text: cleanText, mood }),
         signal: controller.signal,
       });
 
@@ -258,14 +473,14 @@ export function speakAsAanya(
       if (activeAbort === controller) activeAbort = null;
 
       if (!response.ok) {
-        speakWithBrowserFallback(cleanText, seq, options?.onStart, finish);
+        speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
         return;
       }
 
       const blob = await response.blob();
       if (seq !== playSequence || blob.size === 0) {
         if (seq === playSequence) {
-          speakWithBrowserFallback(cleanText, seq, options?.onStart, finish);
+          speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
         }
         return;
       }
@@ -274,13 +489,13 @@ export function speakAsAanya(
       setCachedAudioUrl(cacheKey, objectUrl);
 
       playBlobUrl(objectUrl, seq, options?.onStart, finish, () => {
-        speakWithBrowserFallback(cleanText, seq, options?.onStart, finish);
+        speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
       });
     } catch (err) {
       if (activeAbort === controller) activeAbort = null;
       if (seq !== playSequence) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      speakWithBrowserFallback(cleanText, seq, options?.onStart, finish);
+      speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
     }
   })();
 }

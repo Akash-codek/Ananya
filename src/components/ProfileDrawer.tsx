@@ -220,6 +220,8 @@ export function ProfileDrawer({
                     type="button"
                     onClick={() => onChangeMood(option.id)}
                     className={`px-3 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
+                      option.id === 'secret' ? 'col-span-2 ' : ''
+                    }${
                       active
                         ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
                         : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'

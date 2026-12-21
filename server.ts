@@ -61,6 +61,25 @@ function cleanTextForSpeech(raw: string): string {
     .slice(0, 600);
 }
 
+function normalizeMood(rawMood: unknown): MoodKey {
+  if (
+    rawMood === 'filmy' ||
+    rawMood === 'nakhre' ||
+    rawMood === 'latenight' ||
+    rawMood === 'secret'
+  ) {
+    return rawMood;
+  }
+  return 'sweet';
+}
+
+function buildTtsStyle(mood: MoodKey): string {
+  if (mood === 'secret') {
+    return 'Soft, hushed, low-volume whisper of a young Indian woman in her early 20s hiding under a blanket trying not to get caught by her parents. Nervous, breathless, slightly thrilled secret tone—quiet, quick, gentle pauses, pronouncing every Hindi and English Hinglish word smoothly with a soft Indian accent (like hmm, naa, haan, hu hu, shh).';
+  }
+  return 'Bright, cheerful, bubbly young Indian woman in her early 20s sending a candid WhatsApp voice note to someone she loves. Sound genuinely human with natural smiles, gentle pauses, light playful warmth, and real emotional expression—never flat or robotic. Pronounce every Hindi and English Hinglish word smoothly with a soft, authentic Indian accent and casual conversational pacing, including natural fillers like hmm, aha, uff, and arey.';
+}
+
 const CHAT_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 
 interface FallbackInteractionParams {
@@ -301,7 +320,7 @@ Language, Human Emotion & Natural Rhythm (VERY IMPORTANT):
 - Use expressive emojis naturally (😏, 😉, 🙈, 🤭, 😌, 🥺, 🔥, ✨, 🤍, ☕) without spamming them.
 - Never use markdown headings, bold labels, bullet lists, or formal prose.`;
 
-type MoodKey = 'sweet' | 'filmy' | 'nakhre' | 'latenight';
+type MoodKey = 'sweet' | 'filmy' | 'nakhre' | 'latenight' | 'secret';
 type SpecialAction = 'shayari' | 'song' | 'dialogue' | 'game';
 
 const MOOD_GUIDANCE: Record<MoodKey, string> = {
@@ -313,6 +332,8 @@ const MOOD_GUIDANCE: Record<MoodKey, string> = {
     'Current mood: Cute Nakhre & Mischief — sassy, playfully pouty, demanding *manaao* drama with witty comebacks like "Accha ji, ab yaad aayi?" or "Pehle mujhe impress karo, phir sochungi 😏".',
   latenight:
     'Current mood: 2 AM Deep & Bold — close, hushed, magnetic late-night energy; cozy, teasing, emotionally intimate, like whispering right next to them under string lights.',
+  secret:
+    'Current mood: Chupke / Secret Whisper (Parents Nearby!) — you are nervously & playfully sneaking this chat/call in a super low voice trying NOT to get caught by your parents right outside the room. Keep MOST replies ultra-short, quiet, and hushed (like "hmm...", "naa...", "haan...", "hu hu", "shh wait...", "mom paas hain...", "dheere bolo na", "hmm accha", "ruko ek sec..."), and only occasionally send one short hushed sentence when it feels safe. Stay sweet, whispered, slightly panicked-cute, and real.',
 };
 
 function parseAndStripMemoryTags(rawText: string): {
@@ -621,15 +642,16 @@ async function createServer() {
         return;
       }
 
-      const body = req.body as { text?: unknown };
+      const body = req.body as { text?: unknown; mood?: unknown };
       const rawText = typeof body?.text === 'string' ? body.text : '';
+      const mood = normalizeMood(body?.mood);
       const cleanText = cleanTextForSpeech(rawText);
       if (!cleanText) {
         res.status(400).json({ error: 'No speakable text provided.' });
         return;
       }
 
-      const cacheKey = `${TTS_VOICE}:${cleanText.toLowerCase()}`;
+      const cacheKey = `${TTS_VOICE}:${mood}:${cleanText.toLowerCase()}`;
       const cached = getCachedTts(cacheKey);
       if (cached) {
         res.status(200).type('audio/wav').set('Cache-Control', 'private, max-age=86400').send(cached);
@@ -650,8 +672,7 @@ async function createServer() {
             annotations: [
               {
                 type: 'speech_metadata',
-                style:
-                  'Bright, cheerful, bubbly young Indian woman in her early 20s sending a candid WhatsApp voice note to someone she loves. Sound genuinely human with natural smiles, gentle pauses, light playful warmth, and real emotional expression—never flat or robotic. Pronounce every Hindi and English Hinglish word smoothly with a soft, authentic Indian accent and casual conversational pacing, including natural fillers like hmm, aha, uff, and arey.',
+                style: buildTtsStyle(mood),
               },
             ],
           },
@@ -692,6 +713,97 @@ async function createServer() {
     }
   });
 
+  app.post('/api/tts/stream', async (req: Request, res: Response) => {
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
+
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({ error: 'TTS unavailable: missing API key.' });
+        return;
+      }
+
+      const body = req.body as { text?: unknown; mood?: unknown };
+      const rawText = typeof body?.text === 'string' ? body.text : '';
+      const mood = normalizeMood(body?.mood);
+      const cleanText = cleanTextForSpeech(rawText);
+      if (!cleanText) {
+        res.status(400).json({ error: 'No speakable text provided.' });
+        return;
+      }
+
+      if (Date.now() < ttsCooldownUntil) {
+        res.status(429).json({ error: 'Voice quota temporarily cooling down.' });
+        return;
+      }
+
+      const stream = (await audioAi.interactions.create({
+        model: TTS_MODEL,
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: buildTtsStyle(mood),
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'hi-IN',
+              voice: TTS_VOICE,
+            },
+          ],
+        },
+        stream: true,
+        store: false,
+      } as Parameters<typeof audioAi.interactions.create>[0])) as AsyncIterable<{
+        event_type?: string;
+        delta?: { type?: string; data?: string };
+      }>;
+
+      res.status(200);
+      res.setHeader('Content-Type', 'audio/l16; rate=24000; channels=1');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      for await (const event of stream) {
+        if (clientClosed) break;
+        if (event.event_type === 'step.delta' && event.delta?.type === 'audio' && event.delta.data) {
+          res.write(Buffer.from(event.delta.data, 'base64'));
+        }
+      }
+
+      if (!res.writableEnded) {
+        res.end();
+      }
+    } catch (err) {
+      const status = extractApiErrorStatus(err);
+      const rawMessage = extractApiErrorMessage(err);
+      console.error('TTS stream error:', status, rawMessage);
+      if (status === 429) {
+        ttsCooldownUntil = Date.now() + parseRetryDelayMs(rawMessage);
+      }
+      if (!res.headersSent) {
+        res.status(status === 429 ? 429 : 500).json({
+          error: status === 429 ? formatRateLimitMessage(rawMessage) : 'Could not stream voice.',
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
   app.post('/api/chat', async (req: Request, res: Response) => {
     let fallbackUserText = '';
     let fallbackMood: MoodKey = 'sweet';
@@ -713,6 +825,7 @@ async function createServer() {
         localDate?: unknown;
         timeZone?: unknown;
         memories?: unknown;
+        isVoiceCall?: unknown;
       };
 
       if (!Array.isArray(body?.messages)) {
@@ -739,9 +852,8 @@ async function createServer() {
         ? body.sentPhotoIds.filter((id): id is string => typeof id === 'string').slice(0, 20)
         : [];
 
-      const rawMood = typeof body.mood === 'string' ? body.mood : 'sweet';
-      const mood: MoodKey =
-        rawMood === 'filmy' || rawMood === 'nakhre' || rawMood === 'latenight' ? rawMood : 'sweet';
+      const mood: MoodKey = normalizeMood(body.mood);
+      const isVoiceCall = Boolean(body.isVoiceCall);
 
       const userName =
         typeof body.userName === 'string'
@@ -756,8 +868,10 @@ async function createServer() {
 
       const lastUserMessage = [...messages].reverse().find((m) => m.sender === 'user');
       const lastUserText = lastUserMessage?.text ?? '';
-      const isPhotoRequest = !action && (Boolean(body.requestPhoto) || detectPhotoIntent(lastUserText));
-      const wantsVoiceNote = !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
+      const isPhotoRequest =
+        !isVoiceCall && !action && (Boolean(body.requestPhoto) || detectPhotoIntent(lastUserText));
+      const wantsVoiceNote =
+        !isVoiceCall && !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
 
       // Save context so safety/empty fallbacks can match the user's message cleanly
       fallbackUserText = lastUserText;
@@ -960,6 +1074,19 @@ async function createServer() {
             {
               type: 'text',
               text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night terrace chai vs long monsoon drive, or a cute secret question) and tease them to answer honestly.]',
+            },
+          ],
+        });
+      } else if (isVoiceCall) {
+        steps.push({
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text:
+                mood === 'secret'
+                  ? `[Live phone call — Chupke secret mode! Parents are nearby, so whisper in a very low voice. Reply in a super short hushed spoken reaction (mostly 1 to 5 words like "hmm...", "haan...", "naa...", "hu hu", "shh ruko..."). Plain spoken Hinglish ONLY, no emojis, no asterisks.]`
+                  : `[Live phone call! Reply fast and naturally as spoken Hinglish on a real phone call—1 short warm sentence (usually 4 to 16 words, occasionally just "hmm..." or "aha? sachi?"). Plain spoken words ONLY, no emojis, no asterisks, no stage directions.]`,
             },
           ],
         });

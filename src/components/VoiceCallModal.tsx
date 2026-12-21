@@ -8,6 +8,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AANYA_PROFILE } from '../constants';
+import type { AanyaMood } from '../types';
 import { Avatar } from './Avatar';
 import { playCallEnd, playCallRing, unlockAudio } from '../utils/sounds';
 import {
@@ -24,14 +25,18 @@ interface VoiceCallModalProps {
   open: boolean;
   isMuted: boolean;
   userName: string;
+  mood: AanyaMood;
+  onChangeMood: (mood: AanyaMood) => void;
   onClose: () => void;
-  onVoiceTurn: (spokenText: string) => Promise<string | null>;
+  onVoiceTurn: (spokenText: string, moodOverride: AanyaMood) => Promise<string | null>;
 }
 
 export function VoiceCallModal({
   open,
   isMuted,
   userName,
+  mood,
+  onChangeMood,
   onClose,
   onVoiceTurn,
 }: VoiceCallModalProps) {
@@ -47,9 +52,12 @@ export function VoiceCallModal({
   const openRef = useRef(open);
   const micMutedRef = useRef(micMuted);
   const speakerMutedRef = useRef(speakerMuted);
+  const moodRef = useRef(mood);
+  const previousMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const timerRef = useRef<number | null>(null);
   const ringTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
   const processingRef = useRef(false);
   const silenceTimerRef = useRef<number | null>(null);
   const pendingTranscriptRef = useRef('');
@@ -66,14 +74,26 @@ export function VoiceCallModal({
     speakerMutedRef.current = speakerMuted;
   }, [speakerMuted]);
 
+  useEffect(() => {
+    moodRef.current = mood;
+    if (mood !== 'secret') {
+      previousMoodRef.current = mood;
+    }
+  }, [mood]);
+
   const stopRecognition = useCallback(() => {
     if (silenceTimerRef.current) {
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (restartTimerRef.current) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
+      rec.onstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -93,13 +113,16 @@ export function VoiceCallModal({
       if (!cleaned || processingRef.current || !openRef.current) return;
 
       processingRef.current = true;
+      pendingTranscriptRef.current = '';
       stopRecognition();
       setLiveUserText(cleaned);
       setPhase('thinking');
       setNotice(null);
 
+      const turnMood = moodRef.current;
+
       try {
-        const reply = await onVoiceTurn(cleaned);
+        const reply = await onVoiceTurn(cleaned, turnMood);
         if (!openRef.current) return;
 
         if (!reply) {
@@ -114,6 +137,7 @@ export function VoiceCallModal({
 
         speakAsAanya(reply, {
           muted: speakerMutedRef.current,
+          mood: turnMood,
           onEnd: () => {
             processingRef.current = false;
             if (!openRef.current) return;
@@ -133,6 +157,16 @@ export function VoiceCallModal({
     },
     [onVoiceTurn, stopRecognition]
   );
+
+  const scheduleRestart = useCallback((delayMs = 150) => {
+    if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      if (openRef.current && !processingRef.current && !micMutedRef.current) {
+        startListeningRef.current();
+      }
+    }, delayMs);
+  }, []);
 
   const startListening = useCallback(() => {
     if (!openRef.current || processingRef.current) return;
@@ -156,25 +190,49 @@ export function VoiceCallModal({
       rec.lang = 'en-IN';
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 3;
 
       rec.onstart = () => {
         if (!openRef.current) return;
         setPhase('listening');
+        setNotice(null);
       };
 
       rec.onresult = (event) => {
         if (!openRef.current || processingRef.current) return;
 
-        let combined = '';
-        let hasFinal = false;
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        // Always aggregate from index 0 so earlier finalized words are never dropped!
+        let finalText = '';
+        let interimText = '';
+        let lastChunkFinal = false;
+
+        for (let i = 0; i < event.results.length; i += 1) {
           const result = event.results[i];
-          combined += result[0]?.transcript || '';
-          if (result.isFinal) hasFinal = true;
+          // Pick the highest-confidence alternative if available
+          let bestAlt = result[0];
+          if (result.length > 1) {
+            for (let a = 1; a < result.length; a += 1) {
+              const candidate = result[a];
+              if (
+                candidate?.transcript &&
+                (candidate.confidence ?? 0) > (bestAlt?.confidence ?? -1)
+              ) {
+                bestAlt = candidate;
+              }
+            }
+          }
+          const segment = bestAlt?.transcript || '';
+          if (result.isFinal) {
+            finalText += `${segment} `;
+          } else {
+            interimText += `${segment} `;
+          }
+          if (i === event.results.length - 1) {
+            lastChunkFinal = result.isFinal;
+          }
         }
 
-        const cleaned = combined.trim();
+        const cleaned = `${finalText} ${interimText}`.replace(/\s+/g, ' ').trim();
         if (!cleaned) return;
 
         pendingTranscriptRef.current = cleaned;
@@ -184,13 +242,13 @@ export function VoiceCallModal({
           window.clearTimeout(silenceTimerRef.current);
         }
 
-        // Send promptly after a short natural pause
-        const delay = hasFinal ? 550 : 1250;
+        // Wait a natural breath before sending so longer sentences don't get cut off
+        const delay = lastChunkFinal ? 1200 : 2100;
         silenceTimerRef.current = window.setTimeout(() => {
-          const finalText = pendingTranscriptRef.current.trim();
+          const captured = pendingTranscriptRef.current.trim();
           pendingTranscriptRef.current = '';
-          if (finalText) {
-            void handleTurn(finalText);
+          if (captured) {
+            void handleTurn(captured);
           }
         }, delay);
       };
@@ -198,30 +256,41 @@ export function VoiceCallModal({
       rec.onerror = (event) => {
         if (!openRef.current) return;
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          stopRecognition();
           setPhase('unsupported');
           setNotice('Microphone permission was blocked. Allow mic access or type below to keep talking.');
           return;
         }
-        if (event.error === 'no-speech' || event.error === 'aborted') {
+        if (event.error === 'aborted') {
           return;
         }
-        setNotice('Couldn’t hear you clearly—try again.');
+        if (event.error === 'no-speech') {
+          // Silently keep listening instead of freezing
+          return;
+        }
+        if (event.error === 'audio-capture') {
+          setNotice('Mic looks busy—checking again...');
+          scheduleRestart(600);
+          return;
+        }
+        if (event.error === 'network') {
+          setNotice('Mic connection blinked—reconnecting...');
+          scheduleRestart(450);
+          return;
+        }
+        scheduleRestart(350);
       };
 
       rec.onend = () => {
         if (!openRef.current || processingRef.current || micMutedRef.current) return;
-        // Gently restart recognition so the call stays hands-free
         if (recognitionRef.current === rec) {
+          recognitionRef.current = null;
           const pending = pendingTranscriptRef.current.trim();
           if (pending) {
             pendingTranscriptRef.current = '';
             void handleTurn(pending);
           } else {
-            window.setTimeout(() => {
-              if (openRef.current && !processingRef.current && !micMutedRef.current) {
-                startListeningRef.current();
-              }
-            }, 300);
+            scheduleRestart(140);
           }
         }
       };
@@ -229,10 +298,9 @@ export function VoiceCallModal({
       recognitionRef.current = rec;
       rec.start();
     } catch {
-      setPhase('unsupported');
-      setNotice('Could not start the microphone. You can still type below to talk.');
+      scheduleRestart(500);
     }
-  }, [handleTurn, stopRecognition]);
+  }, [handleTurn, scheduleRestart, stopRecognition]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
@@ -248,6 +316,7 @@ export function VoiceCallModal({
       timerRef.current = null;
       ringTimerRef.current = null;
       processingRef.current = false;
+      pendingTranscriptRef.current = '';
       setElapsedSeconds(0);
       setLiveUserText('');
       setAanyaCaption('');
@@ -262,8 +331,12 @@ export function VoiceCallModal({
     setPhase('calling');
     playCallRing(isMuted);
 
+    const activeMood = moodRef.current;
     const namePart = userName.trim() ? ` ${userName.trim()}` : '';
-    const greeting = `Hello${namePart}! Arey kitni der baad call kiya... suno, aaj kaisa raha din tumhara?`;
+    const greeting =
+      activeMood === 'secret'
+        ? 'Shhh... suno, mom paas hain... dheere bolo na.'
+        : `Hello${namePart}! Arey suno, aaj kaisa raha din?`;
 
     ringTimerRef.current = window.setTimeout(() => {
       if (!openRef.current) return;
@@ -278,12 +351,13 @@ export function VoiceCallModal({
 
       speakAsAanya(greeting, {
         muted: speakerMutedRef.current,
+        mood: activeMood,
         onEnd: () => {
           if (!openRef.current) return;
           startListeningRef.current();
         },
       });
-    }, 950);
+    }, 850);
 
     return () => {
       stopRecognition();
@@ -299,6 +373,12 @@ export function VoiceCallModal({
     playCallEnd(isMuted);
     onClose();
   }, [isMuted, onClose, stopRecognition]);
+
+  const handleSendPendingNow = useCallback(() => {
+    const captured = (pendingTranscriptRef.current || liveUserText).trim();
+    if (!captured || processingRef.current) return;
+    void handleTurn(captured);
+  }, [handleTurn, liveUserText]);
 
   const handleToggleMic = () => {
     setMicMuted((prev) => {
@@ -328,6 +408,15 @@ export function VoiceCallModal({
     });
   };
 
+  const handleToggleSecret = () => {
+    if (mood === 'secret') {
+      onChangeMood(previousMoodRef.current || 'sweet');
+    } else {
+      previousMoodRef.current = mood;
+      onChangeMood('secret');
+    }
+  };
+
   const handleTextSubmit = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = textDraft.trim();
@@ -347,15 +436,21 @@ export function VoiceCallModal({
 
   if (!open) return null;
 
+  const isSecret = mood === 'secret';
+
   const statusText =
     phase === 'calling'
       ? 'Calling...'
       : phase === 'listening'
-        ? 'Listening...'
+        ? isSecret
+          ? 'Whispering mode · Listening...'
+          : 'Listening...'
         : phase === 'thinking'
           ? 'Thinking...'
           : phase === 'speaking'
-            ? 'Speaking...'
+            ? isSecret
+              ? 'Whispering...'
+              : 'Speaking...'
             : phase === 'muted'
               ? 'Mic muted'
               : 'Voice chat';
@@ -370,7 +465,7 @@ export function VoiceCallModal({
       {/* Subtle top label & live call timer */}
       <div className="text-center">
         <p className="text-xs font-medium tracking-wide text-[#7ce5ca]">
-          Aanya voice call
+          {isSecret ? 'Chupke secret call 🤫' : 'Aanya voice call'}
         </p>
         <h2 className="mt-1.5 text-3xl font-semibold font-display tracking-tight">
           {AANYA_PROFILE.name}
@@ -444,6 +539,16 @@ export function VoiceCallModal({
               You: &ldquo;{liveUserText}&rdquo;
             </p>
           )}
+          {phase === 'listening' && liveUserText.trim().length > 0 && (
+            <button
+              type="button"
+              onClick={handleSendPendingNow}
+              className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#00a884]/25 hover:bg-[#00a884]/40 border border-[#00a884]/50 text-xs font-medium text-[#b5f5e5] transition-colors cursor-pointer"
+            >
+              <SendHorizonal className="w-3.5 h-3.5" />
+              <span>Send now</span>
+            </button>
+          )}
           {notice && (
             <p className="text-xs text-amber-200/90 leading-relaxed">
               {notice}
@@ -474,45 +579,59 @@ export function VoiceCallModal({
       </div>
 
       {/* Bottom Call Controls */}
-      <div className="flex items-center justify-center gap-6 sm:gap-8 pb-safe">
+      <div className="flex flex-col items-center gap-4 pb-safe">
         <button
           type="button"
-          onClick={handleToggleSpeaker}
-          aria-label={speakerMuted ? 'Unmute Aanya voice' : 'Mute Aanya voice'}
-          className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-            speakerMuted
-              ? 'bg-white text-[#0b141a]'
-              : 'bg-white/15 hover:bg-white/25 text-white'
+          onClick={handleToggleSecret}
+          className={`px-4 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+            isSecret
+              ? 'bg-[#00a884]/25 border-[#00a884] text-[#9bf0d9]'
+              : 'bg-white/10 border-white/15 text-white/80 hover:bg-white/20'
           }`}
         >
-          {speakerMuted ? (
-            <VolumeX className="w-6 h-6" />
-          ) : (
-            <Volume2 className="w-6 h-6" />
-          )}
+          {isSecret ? '🤫 Chupke mode ON' : '🤫 Switch to Chupke mode'}
         </button>
 
-        <button
-          type="button"
-          onClick={handleToggleMic}
-          aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-          className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-            micMuted
-              ? 'bg-white text-[#0b141a]'
-              : 'bg-white/15 hover:bg-white/25 text-white'
-          }`}
-        >
-          {micMuted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
-        </button>
+        <div className="flex items-center justify-center gap-6 sm:gap-8">
+          <button
+            type="button"
+            onClick={handleToggleSpeaker}
+            aria-label={speakerMuted ? 'Unmute Aanya voice' : 'Mute Aanya voice'}
+            className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              speakerMuted
+                ? 'bg-white text-[#0b141a]'
+                : 'bg-white/15 hover:bg-white/25 text-white'
+            }`}
+          >
+            {speakerMuted ? (
+              <VolumeX className="w-6 h-6" />
+            ) : (
+              <Volume2 className="w-6 h-6" />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={handleEndCall}
-          aria-label="End voice call"
-          className="w-16 h-16 rounded-full flex items-center justify-center bg-[#e53935] hover:bg-[#d32f2f] active:scale-95 text-white shadow-lg transition-all cursor-pointer"
-        >
-          <PhoneOff className="w-7 h-7" />
-        </button>
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+            className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              micMuted
+                ? 'bg-white text-[#0b141a]'
+                : 'bg-white/15 hover:bg-white/25 text-white'
+            }`}
+          >
+            {micMuted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEndCall}
+            aria-label="End voice call"
+            className="w-16 h-16 rounded-full flex items-center justify-center bg-[#e53935] hover:bg-[#d32f2f] active:scale-95 text-white shadow-lg transition-all cursor-pointer"
+          >
+            <PhoneOff className="w-7 h-7" />
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -2,7 +2,7 @@ export type MessageSender = 'user' | 'aanya';
 
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read';
 
-export type AanyaMood = 'sweet' | 'filmy' | 'nakhre' | 'latenight';
+export type AanyaMood = 'sweet' | 'filmy' | 'nakhre' | 'latenight' | 'secret';
 
 export type SpecialAction = 'shayari' | 'song' | 'dialogue' | 'game';
 
@@ -54,6 +54,7 @@ export interface ChatApiRequest {
   localDate?: string;
   timeZone?: string;
   memories?: string[];
+  isVoiceCall?: boolean;
 }
 
 export interface ChatApiResponse {
