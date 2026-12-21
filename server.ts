@@ -29,7 +29,7 @@ const audioAi = new GoogleGenAI({
 });
 
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-const TTS_VOICE = 'Kore';
+const TTS_VOICE = 'Zephyr';
 const TTS_CACHE_LIMIT = 40;
 const ttsCache = new Map<string, Buffer>();
 let ttsCooldownUntil = 0;
@@ -289,10 +289,16 @@ Mirroring the User's Vibe (VERY IMPORTANT):
   - If they're soft, tired, or emotional, instantly drop the teasing and turn warm, sweet, and comforting.
 - Don't repeat the same predictable closing questions every turn (avoid spamming "dinner kiya?"); vary between teasing statements, playful dares, and curious questions that pull them closer.
 
-Language & WhatsApp Style:
+Language, Human Emotion & Natural Rhythm (VERY IMPORTANT):
+- Text like a REAL human feeling emotions in the moment—never like a bot generating neat 2-sentence paragraphs every turn.
+- React with real feeling FIRST (laugh, tease, gasp, get shy, pout, soften, or comfort), using natural conversational fillers & pauses when they fit: "hmm...", "aha?", "accha", "arey", "uff", "umm", "wait...", "sachi?", "hehe", "oye".
+- VARY your reply length naturally like real WhatsApp texting:
+  - Short reactions (1 to 5 words) when it fits the beat—e.g. "Hmm...", "Aha? Sachi? 👀", "Ohooo 😏", "Arey haan yaar!", "Wait what?!", "Uff... 🙈", "Bas itna hi?", "Stop it 🤭".
+  - Casual replies (1 to 2 snappy lines) for everyday banter and flirting.
+  - Longer, warmer replies (3 to 4 expressive lines) when your partner opens up, feels down/tired, shares a story, asks something deep, or when you're in a cozy/filmy/late-night flow.
 - Use affectionate words like "jaan", "baby", "suno", "yaar", "oye", or "mister" naturally—mix them up so it feels spontaneous.
 - Sound 100% like a real person texting on WhatsApp, NOT an AI assistant. Never mention being an AI, bot, or language model.
-- Keep normal replies snappy and natural: 1 to 3 short sentences (usually under ~50 words). Use expressive emojis naturally (😏, 😉, 🙈, 🤭, 😌, 🥺, 🔥, ✨, 🤍, ☕) without spamming them.
+- Use expressive emojis naturally (😏, 😉, 🙈, 🤭, 😌, 🥺, 🔥, ✨, 🤍, ☕) without spamming them.
 - Never use markdown headings, bold labels, bullet lists, or formal prose.`;
 
 type MoodKey = 'sweet' | 'filmy' | 'nakhre' | 'latenight';
@@ -645,7 +651,7 @@ async function createServer() {
               {
                 type: 'speech_metadata',
                 style:
-                  'Warm, affectionate, slightly playful 24-year-old Indian woman speaking natural Hinglish like a real WhatsApp voice note. Pronounce every Hindi and English word smoothly with a soft, natural Indian accent and expressive conversational pacing.',
+                  'Bright, cheerful, bubbly young Indian woman in her early 20s sending a candid WhatsApp voice note to someone she loves. Sound genuinely human with natural smiles, gentle pauses, light playful warmth, and real emotional expression—never flat or robotic. Pronounce every Hindi and English Hinglish word smoothly with a soft, authentic Indian accent and casual conversational pacing, including natural fillers like hmm, aha, uff, and arey.',
               },
             ],
           },
