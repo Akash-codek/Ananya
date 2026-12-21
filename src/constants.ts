@@ -1,4 +1,4 @@
-import type { AanyaMood, ChatMessage, SpecialAction } from './types';
+import type { AanyaMood, ChatMessage, CoupleGameKind, SpecialAction } from './types';
 
 export const AANYA_PROFILE = {
   name: 'Aanya',
@@ -57,6 +57,8 @@ export const MOOD_OPTIONS: Array<{
   { id: 'secret', label: 'Chupke', sublabel: 'Low voice & short hushed replies', emoji: '🤫' },
 ];
 
+export const CHAT_MOOD_OPTIONS = MOOD_OPTIONS.filter((m) => m.id !== 'secret');
+
 export const REACTION_EMOJIS = ['❤️', '🥰', '😂', '🙈', '🥹', '🌹'] as const;
 
 export const FUN_ACTIONS: Array<{
@@ -83,10 +85,36 @@ export const FUN_ACTIONS: Array<{
     promptText: 'Thoda filmy Bollywood dialogue maaro na aaj 🎬',
     emoji: '🎬',
   },
+];
+
+export const COUPLE_GAMES: Array<{
+  id: CoupleGameKind;
+  label: string;
+  sublabel: string;
+  emoji: string;
+}> = [
   {
-    id: 'game',
-    label: 'Chai game',
-    promptText: 'Chalo koi cute couple game khelte hain, truth ya would you rather? ☕',
+    id: 'tictactoe',
+    label: 'Heart vs Kiss',
+    sublabel: 'Tic-Tac-Toe',
+    emoji: '❤️',
+  },
+  {
+    id: 'this_or_that',
+    label: 'This or That',
+    sublabel: 'Couple poll',
+    emoji: '✨',
+  },
+  {
+    id: 'truth_or_dare',
+    label: 'Truth or Dare',
+    sublabel: 'Dil ki baat',
+    emoji: '🙈',
+  },
+  {
+    id: 'quiz',
+    label: 'Know Me Quiz',
+    sublabel: 'Test your bond',
     emoji: '☕',
   },
 ];

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, ImagePlus, Moon, Plus, RotateCcw, Sun, Trash2, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
-import { AANYA_PROFILE, MOOD_OPTIONS } from '../constants';
+import { AANYA_PROFILE, CHAT_MOOD_OPTIONS } from '../constants';
 import type { AanyaMood, ChatMessage, CustomAanyaPhoto } from '../types';
 import { MAX_CUSTOM_PHOTOS, analyzeCustomPhoto, compressImageFile } from '../utils/customPhotos';
 import { Avatar } from './Avatar';
@@ -341,7 +341,7 @@ export function ProfileDrawer({
               Aanya&apos;s mood
             </p>
             <div className="grid grid-cols-2 gap-2">
-              {MOOD_OPTIONS.map((option) => {
+              {CHAT_MOOD_OPTIONS.map((option) => {
                 const active = option.id === mood;
                 return (
                   <button
@@ -349,8 +349,6 @@ export function ProfileDrawer({
                     type="button"
                     onClick={() => onChangeMood(option.id)}
                     className={`px-3 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
-                      option.id === 'secret' ? 'col-span-2 ' : ''
-                    }${
                       active
                         ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
                         : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
@@ -367,6 +365,11 @@ export function ProfileDrawer({
                 );
               })}
             </div>
+            {mood === 'secret' && (
+              <p className="mt-2.5 text-[11.5px] leading-snug text-[#667781] dark:text-[#8696a0]">
+                🤫 Chupke mode is active from your call—pick any mood above to switch back to normal replies.
+              </p>
+            )}
           </div>
 
           {/* About */}

@@ -32,6 +32,8 @@ import {
 import {
   AANYA_PROFILE,
   AANYA_STATUS_SLIDES,
+  CHAT_MOOD_OPTIONS,
+  COUPLE_GAMES,
   FUN_ACTIONS,
   MOOD_OPTIONS,
   QUICK_STARTERS,
@@ -41,7 +43,9 @@ import {
 import type {
   AanyaMood,
   ChatApiResponse,
+  ChatGameState,
   ChatMessage,
+  CoupleGameKind,
   CustomAanyaPhoto,
   PresenceStatus,
   ReplyQuote,
@@ -50,6 +54,7 @@ import type {
 } from './types';
 import { Avatar } from './components/Avatar';
 import { EmojiPicker } from './components/EmojiPicker';
+import type { GameInteractionCallbacks } from './components/GameBubbleCard';
 import { MessageBubble, TypingBubble } from './components/MessageBubble';
 import { PhotoLightbox } from './components/PhotoLightbox';
 import { ProfileDrawer } from './components/ProfileDrawer';
@@ -81,6 +86,14 @@ import {
   saveCustomAvatar,
   saveCustomPhotos,
 } from './utils/customPhotos';
+import {
+  evaluateTicTacToe,
+  fetchQuizRound,
+  fetchThisOrThatRound,
+  fetchTruthOrDarePrompt,
+  pickAanyaTicTacToeMove,
+  pickVerdict,
+} from './utils/coupleGames';
 
 function formatStatusTime(timestamp?: number): string {
   if (!timestamp) return 'Today';
@@ -101,15 +114,29 @@ function loadInitialMessages(): ChatMessage[] {
     if (!raw) return [getIndianGreeting(loadUserName())];
     const parsed = JSON.parse(raw) as unknown;
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.filter(
-        (m): m is ChatMessage =>
-          typeof m === 'object' &&
-          m !== null &&
-          typeof (m as ChatMessage).id === 'string' &&
-          ((m as ChatMessage).sender === 'user' || (m as ChatMessage).sender === 'aanya') &&
-          typeof (m as ChatMessage).text === 'string' &&
-          typeof (m as ChatMessage).timestamp === 'number'
-      );
+      return parsed
+        .filter(
+          (m): m is ChatMessage =>
+            typeof m === 'object' &&
+            m !== null &&
+            typeof (m as ChatMessage).id === 'string' &&
+            ((m as ChatMessage).sender === 'user' || (m as ChatMessage).sender === 'aanya') &&
+            typeof (m as ChatMessage).text === 'string' &&
+            typeof (m as ChatMessage).timestamp === 'number'
+        )
+        .map((m) => {
+          if (!m.game) return m;
+          if (m.game.kind === 'truth_or_dare' && m.game.isLoading) {
+            return { ...m, game: { ...m.game, isLoading: false } };
+          }
+          if (
+            (m.game.kind === 'this_or_that' || m.game.kind === 'quiz') &&
+            m.game.isLoadingNext
+          ) {
+            return { ...m, game: { ...m.game, isLoadingNext: false } };
+          }
+          return m;
+        });
     }
   } catch {
     // Fallback cleanly if localStorage is malformed
@@ -281,6 +308,8 @@ export default function App() {
   const voiceDraftRef = useRef('');
   const recordingSecondsRef = useRef(0);
   const callHistoryRef = useRef<Array<{ sender: 'user' | 'aanya'; text: string }>>([]);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
   const chatSessionIdRef = useRef<string>(createId('chat'));
   const [callSessionId, setCallSessionId] = useState<string>('');
   const callSessionIdRef = useRef<string>('');
@@ -1029,6 +1058,398 @@ export default function App() {
     void sendMessage(promptText, { action: actionId });
   };
 
+  const getRecentGamePrompts = useCallback((): string[] => {
+    return messages
+      .map((m) => {
+        if (!m.game) return '';
+        if (m.game.kind === 'this_or_that' || m.game.kind === 'quiz') return m.game.question;
+        if (m.game.kind === 'truth_or_dare') return m.game.prompt || '';
+        return '';
+      })
+      .filter(Boolean)
+      .slice(-8);
+  }, [messages]);
+
+  const handleStartCoupleGame = useCallback(
+    async (kind: CoupleGameKind) => {
+      if (isSending) return;
+      unlockAudio();
+      setExtrasOpen(false);
+      setEmojiOpen(false);
+      playSendPop(isMuted);
+
+      if (kind === 'tictactoe') {
+        const gameMessage: ChatMessage = {
+          id: createId('game'),
+          sender: 'aanya',
+          text: 'Chalo Heart vs Kiss khelte hain! Pehli chaal tumhari ❤️',
+          timestamp: Date.now(),
+          status: 'read',
+          game: {
+            kind: 'tictactoe',
+            board: Array(9).fill(null),
+            turn: 'user',
+            winner: null,
+            userScore: 0,
+            aanyaScore: 0,
+          },
+        };
+        setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+        playReceiveChime(isMuted);
+        return;
+      }
+
+      if (kind === 'truth_or_dare') {
+        const gameMessage: ChatMessage = {
+          id: createId('game'),
+          sender: 'aanya',
+          text: 'Truth or Dare khelte hain! Truth chuno ya Dare? 🙈',
+          timestamp: Date.now(),
+          status: 'read',
+          game: {
+            kind: 'truth_or_dare',
+          },
+        };
+        setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+        playReceiveChime(isMuted);
+        return;
+      }
+
+      setIsSending(true);
+      setPresence('Typing...');
+      try {
+        const recentPrompts = getRecentGamePrompts();
+        if (kind === 'this_or_that') {
+          const game = await fetchThisOrThatRound({
+            mood,
+            userName: userName.trim(),
+            memories,
+            recentPrompts,
+            sessionId: chatSessionIdRef.current,
+          });
+          const gameMessage: ChatMessage = {
+            id: createId('game'),
+            sender: 'aanya',
+            text: 'Chalo dekhte hain humari pasand kitni milti hai 👀✨',
+            timestamp: Date.now(),
+            status: 'read',
+            game,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+          playReceiveChime(isMuted);
+        } else {
+          const game = await fetchQuizRound({
+            mood,
+            userName: userName.trim(),
+            memories,
+            recentPrompts,
+            sessionId: chatSessionIdRef.current,
+            streak: 0,
+            totalPlayed: 0,
+          });
+          const gameMessage: ChatMessage = {
+            id: createId('game'),
+            sender: 'aanya',
+            text: 'Dekhte hain tum mujhe kitna jaante ho ☕🤍',
+            timestamp: Date.now(),
+            status: 'read',
+            game,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+          playReceiveChime(isMuted);
+        }
+      } catch {
+        // Fallback already handled inside /api/game; ignore transient UI failure
+      } finally {
+        setIsSending(false);
+        setPresence('Online');
+      }
+    },
+    [getRecentGamePrompts, isMuted, isSending, memories, mood, userName]
+  );
+
+  // Drive Aanya's Tic-Tac-Toe move reliably whenever any board is waiting on Aanya (even after reload)
+  useEffect(() => {
+    const pendingGameMsg = messages.find(
+      (msg) =>
+        msg.game?.kind === 'tictactoe' &&
+        msg.game.winner === null &&
+        msg.game.turn === 'aanya'
+    );
+    if (!pendingGameMsg) return;
+
+    const timer = window.setTimeout(() => {
+      setMessages((prev) =>
+        prev.map((msg) => {
+          if (msg.id !== pendingGameMsg.id || msg.game?.kind !== 'tictactoe') return msg;
+          const g = msg.game;
+          if (g.winner !== null || g.turn !== 'aanya') return msg;
+          const moveIdx = pickAanyaTicTacToeMove(g.board);
+          if (moveIdx === -1) return msg;
+          const nextBoard = [...g.board];
+          nextBoard[moveIdx] = 'aanya';
+          const check = evaluateTicTacToe(nextBoard);
+          const nextAanyaScore = check.winner === 'aanya' ? g.aanyaScore + 1 : g.aanyaScore;
+          return {
+            ...msg,
+            game: {
+              ...g,
+              board: nextBoard,
+              turn: 'user',
+              winner: check.winner,
+              winningLine: check.winningLine,
+              verdictText: check.winner ? pickVerdict(check.winner) : undefined,
+              aanyaScore: nextAanyaScore,
+            },
+          };
+        })
+      );
+      playReceiveChime(isMuted);
+    }, 420);
+
+    return () => window.clearTimeout(timer);
+  }, [isMuted, messages]);
+
+  const gameActions = useMemo<GameInteractionCallbacks>(
+    () => ({
+      onTicTacToeMove: (messageId, cellIndex) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || msg.game?.kind !== 'tictactoe') return msg;
+            const g = msg.game;
+            if (g.winner !== null || g.turn !== 'user' || g.board[cellIndex] !== null) {
+              return msg;
+            }
+            const nextBoard = [...g.board];
+            nextBoard[cellIndex] = 'user';
+            const check = evaluateTicTacToe(nextBoard);
+            if (check.winner) {
+              const nextUserScore = check.winner === 'user' ? g.userScore + 1 : g.userScore;
+              return {
+                ...msg,
+                game: {
+                  ...g,
+                  board: nextBoard,
+                  turn: 'user',
+                  winner: check.winner,
+                  winningLine: check.winningLine,
+                  verdictText: pickVerdict(check.winner),
+                  userScore: nextUserScore,
+                },
+              };
+            }
+            return {
+              ...msg,
+              game: {
+                ...g,
+                board: nextBoard,
+                turn: 'aanya',
+              },
+            };
+          })
+        );
+        playSendPop(isMuted);
+      },
+
+      onTicTacToeReset: (messageId) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || msg.game?.kind !== 'tictactoe') return msg;
+            return {
+              ...msg,
+              game: {
+                ...msg.game,
+                board: Array(9).fill(null),
+                turn: 'user',
+                winner: null,
+                winningLine: undefined,
+                verdictText: undefined,
+              },
+            };
+          })
+        );
+      },
+
+      onThisOrThatPick: (messageId, choice) => {
+        unlockAudio();
+        playSendPop(isMuted);
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || msg.game?.kind !== 'this_or_that') return msg;
+            if (msg.game.userChoice !== undefined) return msg;
+            return {
+              ...msg,
+              game: {
+                ...msg.game,
+                userChoice: choice,
+              },
+            };
+          })
+        );
+      },
+
+      onThisOrThatNext: (messageId) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'this_or_that'
+              ? { ...msg, game: { ...msg.game, isLoadingNext: true } }
+              : msg
+          )
+        );
+        void fetchThisOrThatRound({
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((nextGame) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'this_or_that'
+                  ? { ...msg, game: nextGame }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'this_or_that'
+                  ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onTruthOrDarePickMode: (messageId, mode) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'truth_or_dare'
+              ? { ...msg, game: { ...msg.game, mode, isLoading: true, answered: false } }
+              : msg
+          )
+        );
+        void fetchTruthOrDarePrompt({
+          choice: mode,
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((res) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'truth_or_dare'
+                  ? {
+                      ...msg,
+                      game: {
+                        kind: 'truth_or_dare',
+                        mode,
+                        prompt: res.prompt,
+                        aanyaTease: res.aanyaTease,
+                        isLoading: false,
+                      },
+                    }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'truth_or_dare'
+                  ? { ...msg, game: { ...msg.game, isLoading: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onTruthOrDareAnswerInChat: (messageId, prompt, mode) => {
+        setReplyTarget({
+          id: messageId,
+          sender: 'aanya',
+          text: `${mode === 'dare' ? 'Dare' : 'Truth'}: ${prompt}`,
+        });
+        inputRef.current?.focus();
+      },
+
+      onQuizSelect: (messageId, optionIndex) => {
+        unlockAudio();
+        playSendPop(isMuted);
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || msg.game?.kind !== 'quiz') return msg;
+            if (msg.game.selectedIndex !== undefined) return msg;
+            const isCorrect = optionIndex === msg.game.correctIndex;
+            return {
+              ...msg,
+              game: {
+                ...msg.game,
+                selectedIndex: optionIndex,
+                streak: isCorrect ? msg.game.streak + 1 : msg.game.streak,
+                totalPlayed: msg.game.totalPlayed + 1,
+              },
+            };
+          })
+        );
+      },
+
+      onQuizNext: (messageId) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        const currentStreak = existing?.game?.kind === 'quiz' ? existing.game.streak : 0;
+        const currentTotal = existing?.game?.kind === 'quiz' ? existing.game.totalPlayed : 0;
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'quiz'
+              ? { ...msg, game: { ...msg.game, isLoadingNext: true } }
+              : msg
+          )
+        );
+        void fetchQuizRound({
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+          streak: currentStreak,
+          totalPlayed: currentTotal,
+        })
+          .then((nextGame) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'quiz'
+                  ? { ...msg, game: nextGame }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'quiz'
+                  ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
+                  : msg
+              )
+            );
+          });
+      },
+    }),
+    [getRecentGamePrompts, isMuted, memories, mood, userName]
+  );
+
   const handleReplyToStatus = (replyText: string, statusCaption: string) => {
     void sendMessage(replyText, {
       overrideReplyTo: {
@@ -1225,7 +1646,7 @@ export default function App() {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
-              {MOOD_OPTIONS.map((option) => {
+              {CHAT_MOOD_OPTIONS.map((option) => {
                 const active = option.id === mood;
                 return (
                   <button
@@ -1233,8 +1654,6 @@ export default function App() {
                     type="button"
                     onClick={() => setMood(option.id)}
                     className={`px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer border ${
-                      option.id === 'secret' ? 'col-span-2 ' : ''
-                    }${
                       active
                         ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
                         : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
@@ -1248,6 +1667,11 @@ export default function App() {
                 );
               })}
             </div>
+            {mood === 'secret' && (
+              <p className="mt-2 text-[11.5px] leading-snug text-[#667781] dark:text-[#8696a0]">
+                🤫 Chupke mode is active from your call—Aanya will keep replies ultra-short until you pick a mood above.
+              </p>
+            )}
           </div>
 
           {/* Interactive Indian Fun Actions */}
@@ -1255,17 +1679,43 @@ export default function App() {
             <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0] mb-2.5">
               Dil ki baatein
             </h2>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {FUN_ACTIONS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   disabled={isSending}
                   onClick={() => handleFunAction(item.id, item.promptText)}
-                  className="px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-[13px] font-medium text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] flex items-center gap-1.5 transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                  className="px-2 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-[12.5px] font-medium text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] flex items-center justify-center gap-1 transition-colors disabled:opacity-45 cursor-pointer whitespace-nowrap"
                 >
                   <span>{item.emoji}</span>
                   <span className="truncate">{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Interactive Couple Games */}
+          <div className="px-4 py-4 border-b border-[#e9edef] dark:border-[#222e35]">
+            <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0] mb-2.5">
+              Couple games
+            </h2>
+            <div className="grid grid-cols-2 gap-1.5">
+              {COUPLE_GAMES.map((game) => (
+                <button
+                  key={game.id}
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => void handleStartCoupleGame(game.id)}
+                  className="px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-left text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] transition-colors disabled:opacity-45 cursor-pointer"
+                >
+                  <div className="text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap">
+                    <span>{game.emoji}</span>
+                    <span className="truncate">{game.label}</span>
+                  </div>
+                  <p className="text-[11px] text-[#667781] dark:text-[#8696a0] mt-0.5 truncate">
+                    {game.sublabel}
+                  </p>
                 </button>
               ))}
             </div>
@@ -1468,6 +1918,7 @@ export default function App() {
                     onJumpToMessage={handleJumpToMessage}
                     onToggleSpeak={handleToggleSpeak}
                     onRetry={msg.isError ? handleRetry : undefined}
+                    gameActions={gameActions}
                   />
                 </div>
               );
@@ -1495,9 +1946,27 @@ export default function App() {
             onClose={() => setEmojiOpen(false)}
           />
 
-          {/* Expandable Indian Interactive Actions Tray ("Dil ki baatein" + Mood) */}
+          {/* Expandable Indian Interactive Actions Tray ("Dil ki baatein", Games & Mood) */}
           {extrasOpen && (
             <div className="animate-message-in max-w-4xl mx-auto mb-2 px-1 space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <span className="text-[11.5px] font-medium text-[#667781] dark:text-[#8696a0] px-1 shrink-0">
+                  Games:
+                </span>
+                {COUPLE_GAMES.map((game) => (
+                  <button
+                    key={game.id}
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => void handleStartCoupleGame(game.id)}
+                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#2a3942] border border-[#e2e6ea] dark:border-[#364752] text-[13px] font-medium text-[#111b21] dark:text-[#e9edef] hover:border-[#00a884] hover:text-[#008069] dark:hover:text-[#00a884] flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors disabled:opacity-45 cursor-pointer"
+                  >
+                    <span>{game.emoji}</span>
+                    <span>{game.label}</span>
+                  </button>
+                ))}
+              </div>
+
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {FUN_ACTIONS.map((item) => (
                   <button
@@ -1527,7 +1996,7 @@ export default function App() {
                 <span className="text-[11.5px] font-medium text-[#667781] dark:text-[#8696a0] px-1 shrink-0">
                   Mood:
                 </span>
-                {MOOD_OPTIONS.map((option) => {
+                {CHAT_MOOD_OPTIONS.map((option) => {
                   const active = option.id === mood;
                   return (
                     <button

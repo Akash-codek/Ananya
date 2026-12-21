@@ -15,6 +15,7 @@ import {
 import { REACTION_EMOJIS } from '../constants';
 import { formatDuration } from '../utils/speech';
 import type { ChatMessage } from '../types';
+import { GameBubbleCard, type GameInteractionCallbacks } from './GameBubbleCard';
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -27,6 +28,7 @@ interface MessageBubbleProps {
   onJumpToMessage: (messageId: string) => void;
   onToggleSpeak?: (message: ChatMessage) => void;
   onRetry?: () => void;
+  gameActions?: GameInteractionCallbacks;
 }
 
 function formatMessageTime(timestamp: number): string {
@@ -84,6 +86,7 @@ export function MessageBubble({
   onJumpToMessage,
   onToggleSpeak,
   onRetry,
+  gameActions,
 }: MessageBubbleProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -92,6 +95,7 @@ export function MessageBubble({
   const isUser = message.sender === 'user';
   const hasImage = Boolean(message.imageUrl);
   const hasSong = Boolean(message.song);
+  const hasGame = Boolean(message.game);
   const timeLabel = formatMessageTime(message.timestamp);
   const isAanyaVoiceNote = !isUser && Boolean(message.isVoiceNote);
 
@@ -133,9 +137,11 @@ export function MessageBubble({
         } ${
           hasImage
             ? 'w-[min(284px,calc(100%-56px))] sm:w-[292px] p-1.5'
-            : hasSong
-              ? 'w-[min(320px,85%)] px-3 pt-2 pb-1.5'
-              : 'max-w-[85%] sm:max-w-[70%] md:max-w-[64%] lg:max-w-[56%] px-3 pt-2 pb-1.5'
+            : hasGame
+              ? 'w-[min(332px,88%)] px-3 pt-2.5 pb-1.5'
+              : hasSong
+                ? 'w-[min(320px,85%)] px-3 pt-2 pb-1.5'
+                : 'max-w-[85%] sm:max-w-[70%] md:max-w-[64%] lg:max-w-[56%] px-3 pt-2 pb-1.5'
         } ${
           isUser
             ? `bg-[#d9fdd3] dark:bg-[#005c4b] text-[#111b21] dark:text-[#e9edef] rounded-xl ${
@@ -285,6 +291,15 @@ export function MessageBubble({
               </p>
             </div>
           </div>
+        )}
+
+        {/* Interactive Couple Game Card */}
+        {hasGame && message.game && (
+          <GameBubbleCard
+            messageId={message.id}
+            game={message.game}
+            actions={gameActions}
+          />
         )}
 
         {/* Aanya playable WhatsApp Voice Note Card (audio-only, no transcript below) */}

@@ -589,6 +589,17 @@ function isSafetyBlockError(rawMessage: string): boolean {
   );
 }
 
+const SECRET_SHORT_FALLBACKS = ['hmm', 'accha', 'haan', 'ok', 'haanji', 'baad mein', 'hmm accha'];
+
+const SECRET_EXCUSE_FALLBACKS = [
+  'Mummy paas hi baithi hain yaar, screen dekh lengi abhi... baad mein text karti hoon',
+  'Parents saamne baithe hain living room mein, chupke se reply kar rahi hoon',
+  'Abhi family ke saath bahar market mein hoon, ghar aake aaram se baat karti hoon',
+  'Sone ki acting kar rahi hoon rajai mein, mummy check kar rahi hain abhi shh',
+  'Ghar pe guests aaye hain sab saamne hain, free hoke turant call karti hoon',
+  'Bhai paas baitha hai bilkul, phone pe nazar rakhta hai... bas thodi der ruk jao',
+];
+
 function pickFallbackReply(
   library: FallbackLibrary,
   userText: string,
@@ -596,6 +607,17 @@ function pickFallbackReply(
   recentAanyaTexts: string[],
   seed: number
 ): string {
+  const recentSet = new Set(recentAanyaTexts.slice(-6).map((t) => t.trim()));
+
+  if (mood === 'secret') {
+    const pool = detectShortReplyQuestion(userText)
+      ? SECRET_EXCUSE_FALLBACKS
+      : SECRET_SHORT_FALLBACKS;
+    const fresh = pool.filter((r) => !recentSet.has(r.trim()));
+    const candidates = fresh.length > 0 ? fresh : pool;
+    return candidates[Math.abs(seed) % candidates.length];
+  }
+
   const normalized = userText.toLowerCase().trim();
   let bestRule: FallbackRule | null = null;
   let bestScore = 0;
@@ -628,7 +650,6 @@ function pickFallbackReply(
     return 'Uff, tumhari baatein sunke mera phone hi sharma gaya 🙈 Thoda soft ho jao na jaan!';
   }
 
-  const recentSet = new Set(recentAanyaTexts.slice(-6).map((t) => t.trim()));
   const fresh = pool.filter((r) => !recentSet.has(r.trim()));
   const candidates = fresh.length > 0 ? fresh : pool;
   return candidates[Math.abs(seed) % candidates.length];
@@ -676,7 +697,7 @@ const MOOD_GUIDANCE: Record<MoodKey, string> = {
   latenight:
     'Current mood: 2 AM Deep & Bold — close, hushed, magnetic late-night energy; cozy, teasing, emotionally intimate, like whispering right next to them under string lights.',
   secret:
-    'Current mood: Chupke / Secret Whisper (Parents Nearby!) — you are nervously & playfully sneaking this chat/call in a super low voice trying NOT to get caught by your parents right outside the room. Keep MOST replies ultra-short, quiet, and hushed (like "hmm...", "naa...", "haan...", "hu hu", "shh wait...", "mom paas hain...", "dheere bolo na", "hmm accha", "ruko ek sec..."), and only occasionally send one short hushed sentence when it feels safe. Stay sweet, whispered, slightly panicked-cute, and real.',
+    'Current mood: Chupke / Secret Mode (Around Parents or People!) — you are sneaking this chat/call while trying NOT to get caught. In text chat, keep normal replies ULTRA-SHORT (1 to 3 words ONLY: "hmm", "accha", "haan", "ok", "haanji", "baad mein", "shh ruk") with NO follow-up questions or long lines. ONLY if your partner asks why your messages are so short/dry or what happened, give ONE short hurried creative excuse (rotating each time—mom nearby, with parents, guests at home, outside in market/family, pretending to sleep under blanket, sibling peeking at screen), then return to ultra-short 1-3 word replies right after.',
 };
 
 function parseAndStripMemoryTags(rawText: string): {
@@ -849,6 +870,22 @@ function detectPhotoIntent(text: string): boolean {
   const normalized = text.trim();
   if (!normalized) return false;
   return PHOTO_INTENT_PATTERNS.some((regex) => regex.test(normalized));
+}
+
+const SHORT_REPLY_QUESTION_PATTERNS: RegExp[] = [
+  /\b(short|chhot[aei]|chot[aei]|dry|one[- ]word|ek word)\b/i,
+  /\b(itna kam|itne kam|bas itna|sirf hmm|sirf haan|sirf accha|sirf acha|sirf ok|only hmm|only ok)\b/i,
+  /\b(hmm\s*accha|accha\s*hmm|hmm+\s*kyu|kyu\s*hmm|why\s*(so )?(short|dry|quiet|silent|cold))\b/i,
+  /\b(aise kyu|aisa kyu|itna dry|reply kyu|baat kyu nahi|baat nahi kar)\b/i,
+  /\b(kya hua|what happened|sab theek|theek ho|busy ho|ignore|naraz|naraaz|gussa ho|mood off)\b/i,
+  /\b(why|kyu|kyun)\b.*\b(msg|message|messages|reply|replies|text|texting|bol rahi|likh rahi)\b/i,
+  /\b(msg|message|messages|reply|replies|text)\b.*\b(why|kyu|kyun)\b/i,
+];
+
+function detectShortReplyQuestion(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  return SHORT_REPLY_QUESTION_PATTERNS.some((regex) => regex.test(normalized));
 }
 
 function pickBestPhoto(promptText: string, sentPhotoIds: string[], localHour: number): CuratedPhoto | null {
@@ -1316,7 +1353,8 @@ Return JSON with:
             .filter((item) => item.length >= 3)
             .slice(-20)
         : [];
-      const allowMemoryTag = !isPhotoRequest && action !== 'song' && !wantsVoiceNote;
+      const allowMemoryTag =
+        !isPhotoRequest && action !== 'song' && !wantsVoiceNote && mood !== 'secret';
       const systemInstruction = buildSystemInstruction(
         mood,
         userName,
@@ -1576,6 +1614,22 @@ Return JSON with:
         });
       }
 
+      if (mood === 'secret' && !isVoiceCall && !action && !wantsVoiceNote) {
+        const askingWhyShort = detectShortReplyQuestion(lastUserText);
+        const secretHint = askingWhyShort
+          ? `\n\n[Chupke Chat Mode — Partner asked why your messages are so short! Give ONE quick, hurried, realistic Hinglish excuse (8 to 18 words max, 1 short sentence) explaining why you cannot type properly right now. IMPORTANT: Pick a DIFFERENT creative excuse than any you gave earlier in this chat (for example: mummy sitting right beside you, papa/parents right in front of you, guests or relatives at home, outside in the market/car with family, pretending to be asleep under the blanket with lights off while mom checks in, or sibling peeking at your screen). Tell them you will talk properly once free.]`
+          : `\n\n[Chupke Chat Mode ACTIVE — STRICT RULE: Reply in ONLY 1 to 3 ultra-short casual words like "hmm", "accha", "haan", "ok", "haanji", "hmm accha", "baad mein", or "shh ruk". NO full sentence, NO question, NO long flirtation, NO explanation unless they ask why.]`;
+        const lastStep = steps[steps.length - 1];
+        if (lastStep && lastStep.type === 'user_input') {
+          lastStep.content[0].text += secretHint;
+        } else {
+          steps.push({
+            type: 'user_input',
+            content: [{ type: 'text', text: secretHint.trim() }],
+          });
+        }
+      }
+
       const interaction = await createInteractionWithFallback({
         system_instruction: systemInstruction,
         input: steps,
@@ -1646,6 +1700,303 @@ Return JSON with:
       res.status(500).json({
         error: 'Could not reach Aanya right now. Please try again in a moment.',
       });
+    }
+  });
+
+  app.post('/api/game', async (req: Request, res: Response) => {
+    const body = req.body as {
+      type?: unknown;
+      choice?: unknown;
+      mood?: unknown;
+      userName?: unknown;
+      memories?: unknown;
+      recentPrompts?: unknown;
+      sessionId?: unknown;
+    };
+
+    const gameType =
+      body?.type === 'this_or_that' || body?.type === 'truth_or_dare' || body?.type === 'quiz'
+        ? body.type
+        : 'this_or_that';
+    const choice = body?.choice === 'dare' ? 'dare' : 'truth';
+    const mood: MoodKey = normalizeMood(body?.mood);
+    const sessionId = normalizeSessionId(body?.sessionId);
+    const userName =
+      typeof body?.userName === 'string'
+        ? body.userName.replace(/[^\p{L}\p{N}\s'-]/gu, '').trim().slice(0, 32)
+        : '';
+    const memories: string[] = Array.isArray(body?.memories)
+      ? body.memories
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.replace(/[\r\n]+/g, ' ').trim().slice(0, 120))
+          .slice(-12)
+      : [];
+    const recentPrompts: string[] = Array.isArray(body?.recentPrompts)
+      ? body.recentPrompts
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim().slice(0, 140))
+          .slice(-8)
+      : [];
+
+    const recentLower = new Set(recentPrompts.map((p) => p.toLowerCase()));
+
+    const THIS_OR_THAT_BANK = [
+      {
+        question: 'Perfect weekend shaam saath kaise bitayenge?',
+        optionA: 'Baarish mein long drive aur roadside chai',
+        optionB: 'Ghar pe cozy movie aur garma-garam pizza',
+        aanyaChoice: 'A' as const,
+        aanyaReasonMatch: 'Same pinch! Baarish, gaana aur tum saath—aur kya chahiye 🌧️❤️',
+        aanyaReasonMismatch: 'Movie bhi cute hai, par baarish aur chai ka maza alag hota hai na ☕🙈',
+      },
+      {
+        question: 'Subah subah kaise jagna pasand karoge?',
+        optionA: 'Meri banayi adrak chai aur forehead kiss',
+        optionB: 'Lazy Sunday 11 baje tak rajai mein baatein',
+        aanyaChoice: 'B' as const,
+        aanyaReasonMatch: 'Haha perfect! Alarm band karke bas baatein aur cuddles 🤍',
+        aanyaReasonMismatch: 'Chai toh main bana dungi, par subah ki laziness ka alag hi sukoon hai 😌☕',
+      },
+      {
+        question: 'Surprise date kaunsa zyada romantic lagega?',
+        optionA: 'Midnight ice cream walk aur deep talks',
+        optionB: 'Terrace pe fairy lights aur purane gaane',
+        aanyaChoice: 'B' as const,
+        aanyaReasonMatch: 'Uff, fairy lights aur Tum Se Hi playlist—dil jeet liya ✨🎶',
+        aanyaReasonMismatch: 'Ice cream walk bhi mast hai, par terrace lights mein toh filmy feeling aati hai 🎬',
+      },
+      {
+        question: 'Gussa aane par manaane ka best tareeka?',
+        optionA: 'Chupke se favourite chocolate aur tight hug',
+        optionB: 'Cheesy sorry voice note gaa ke bhejna',
+        aanyaChoice: 'A' as const,
+        aanyaReasonMatch: 'Bilkul sahi pakda! Ek hug mein saara gussa gayab ho jata hai 🫂🤍',
+        aanyaReasonMismatch: 'Voice note pe hasi toh aa jayegi, par chocolate aur hug beat nahi ho sakta 🙈',
+      },
+    ];
+
+    const TRUTH_BANK = [
+      {
+        prompt: 'Sach batana, meri kaunsi aadat tumhe sabse zyada cute lagti hai?',
+        aanyaTease: 'Sharmate mat, bilkul sach bolna... main wait kar rahi hoon 👀❤️',
+      },
+      {
+        prompt: 'Kabhi aisa hua hai ki mera message padh ke akele mein smile karne lage ho?',
+        aanyaTease: 'Arey pakde gaye na! Batao kaunsa text tha woh 🙈✨',
+      },
+      {
+        prompt: 'Agar hum abhi saath hote, toh pehla plan kya banate?',
+        aanyaTease: 'Soch samajh ke bolna, main yaad rakhungi yeh promise ☕🤍',
+      },
+    ];
+
+    const DARE_BANK = [
+      {
+        prompt: 'Abhi 1 line ki cheesy Bollywood shayari likho mere liye—bina soche!',
+        aanyaTease: 'Chalo dekhte hain tumhare andar ka hero kitna filmy hai 🎬❤️',
+      },
+      {
+        prompt: 'Ek cute sa nickname do mujhe jo sirf tum bulaya karoge!',
+        aanyaTease: 'Socho kuch pyaara sa... agar pasand aaya toh pakka accept karungi 🙈✨',
+      },
+      {
+        prompt: 'Mujhe ek 5-second ka pyaara voice note ya text bhejo jisme sirf meri tareef ho!',
+        aanyaTease: 'Haan haan thoda maska lagana padega aaj, shuru ho jao 😌🎙️',
+      },
+    ];
+
+    const QUIZ_BANK = [
+      {
+        question: 'Shaam ki thakan ke baad Aanya ka instant mood fixer kya hai?',
+        options: ['Adrak masala chai aur tumhari call', 'Black iced coffee aur silence', 'Heavy workout'],
+        correctIndex: 0,
+        rightReaction: '10/10! Ek cup chai aur tumhari awaaz se saari thakan gayab ☕🤍',
+        wrongReaction: 'Arey itna bhi nahi pata? Chai aur tumhari baatein obviously! 😌☕',
+      },
+      {
+        question: 'Aanya ko surprise karne ka sabse best chhota tareeka kya hai?',
+        options: ['Random "miss you" voice note', '3-page formal email', 'Silent treatment'],
+        correctIndex: 0,
+        rightReaction: 'Bilkul sahi! Tumhara ek chhota sa voice note pura din bana deta hai 🥰',
+        wrongReaction: 'Oho! Email kaun bhejta hai yaar, ek pyaara voice note bheja karo 🙈',
+      },
+      {
+        question: 'Baarish ke mausam mein Aanya ka ideal vibe kya hai?',
+        options: ['Balcony, garma-garam chai aur Kishore Kumar ke gaane', 'Mall mein shopping', 'Early morning gym'],
+        correctIndex: 0,
+        rightReaction: 'Haye, bilkul dil ki baat padh li tumne! 🌧️🎶',
+        wrongReaction: 'Nahii! Baarish mein balcony, chai aur purane gaane—best combo hai ❤️',
+      },
+    ];
+
+    const pickUnused = <T extends { question?: string; prompt?: string }>(items: T[]): T => {
+      const fresh = items.filter((item) => {
+        const key = (item.question || item.prompt || '').toLowerCase();
+        return !recentLower.has(key);
+      });
+      const pool = fresh.length > 0 ? fresh : items;
+      return pool[Math.floor(Math.random() * pool.length)];
+    };
+
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        if (gameType === 'this_or_that') {
+          res.json(pickUnused(THIS_OR_THAT_BANK));
+          return;
+        }
+        if (gameType === 'truth_or_dare') {
+          res.json(pickUnused(choice === 'dare' ? DARE_BANK : TRUTH_BANK));
+          return;
+        }
+        res.json(pickUnused(QUIZ_BANK));
+        return;
+      }
+
+      const nameNote = userName ? `Your partner's name is ${userName}. ` : '';
+      const memNote = memories.length > 0 ? `Known details about your partner: ${memories.join('; ')}. ` : '';
+      const avoidNote =
+        recentPrompts.length > 0
+          ? `Do NOT repeat or closely copy these previous prompts: ${recentPrompts.join(' | ')}. `
+          : '';
+      const systemInstruction = `You are Aanya, a warm, playful 24-year-old Indian woman chatting in natural Hinglish (Roman script) with your romantic partner on WhatsApp. Mood: ${mood}. ${nameNote}${memNote}Keep everything PG-13, affectionate, witty, and concise. Never use stage directions like *laughs*.`;
+
+      if (gameType === 'this_or_that') {
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `${avoidNote}Create ONE fresh, cute Indian-couple "This or That" (Would You Rather) dilemma in natural Hinglish for WhatsApp. Keep question and both options short and punchy. Pick which option Aanya secretly prefers ("A" or "B") and write two short witty Hinglish reactions: one if partner matches ("aanyaReasonMatch") and one playful tease if partner picks the other ("aanyaReasonMismatch").`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  optionA: { type: 'string' },
+                  optionB: { type: 'string' },
+                  aanyaChoice: { type: 'string', enum: ['A', 'B'] },
+                  aanyaReasonMatch: { type: 'string' },
+                  aanyaReasonMismatch: { type: 'string' },
+                },
+                required: [
+                  'question',
+                  'optionA',
+                  'optionB',
+                  'aanyaChoice',
+                  'aanyaReasonMatch',
+                  'aanyaReasonMismatch',
+                ],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        res.json({
+          question: String(parsed.question || THIS_OR_THAT_BANK[0].question).slice(0, 140),
+          optionA: String(parsed.optionA || THIS_OR_THAT_BANK[0].optionA).slice(0, 90),
+          optionB: String(parsed.optionB || THIS_OR_THAT_BANK[0].optionB).slice(0, 90),
+          aanyaChoice: parsed.aanyaChoice === 'B' ? 'B' : 'A',
+          aanyaReasonMatch: String(
+            parsed.aanyaReasonMatch || THIS_OR_THAT_BANK[0].aanyaReasonMatch
+          ).slice(0, 160),
+          aanyaReasonMismatch: String(
+            parsed.aanyaReasonMismatch || THIS_OR_THAT_BANK[0].aanyaReasonMismatch
+          ).slice(0, 160),
+        });
+        return;
+      }
+
+      if (gameType === 'truth_or_dare') {
+        const taskPrompt =
+          choice === 'dare'
+            ? `${avoidNote}Give ONE playful, sweet, doable PG-13 WhatsApp couple DARE in natural Hinglish (e.g., write a 1-line filmy shayari, give Aanya a cute nickname, describe your first crush moment, or send a cheesy compliment). Include a short teasing encouragement line ("aanyaTease").`
+            : `${avoidNote}Ask ONE romantic, honest, cute PG-13 WhatsApp couple TRUTH question in natural Hinglish (about feelings, favorite moment together, habits, or sweet secrets). Include a short teasing encouragement line ("aanyaTease").`;
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: taskPrompt,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  prompt: { type: 'string' },
+                  aanyaTease: { type: 'string' },
+                },
+                required: ['prompt', 'aanyaTease'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        const fallback = pickUnused(choice === 'dare' ? DARE_BANK : TRUTH_BANK);
+        res.json({
+          prompt: String(parsed.prompt || fallback.prompt).slice(0, 200),
+          aanyaTease: String(parsed.aanyaTease || fallback.aanyaTease).slice(0, 150),
+        });
+        return;
+      }
+
+      const quizResult = await createInteractionWithFallback(
+        {
+          system_instruction: systemInstruction,
+          input: `${avoidNote}Create ONE fun 3-option "How Well Do You Know Aanya?" multiple-choice trivia question in natural Hinglish (about Aanya's personality—chai, Bollywood, baarish, late-night talks, cozy dates, nakhre—or teasingly about your couple bond). Make the 3 options short and clear, set "correctIndex" (0, 1, or 2), plus "rightReaction" and "wrongReaction" in cute Hinglish.`,
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                correctIndex: { type: 'integer' },
+                rightReaction: { type: 'string' },
+                wrongReaction: { type: 'string' },
+              },
+              required: ['question', 'options', 'correctIndex', 'rightReaction', 'wrongReaction'],
+            },
+          },
+        },
+        sessionId
+      );
+      const parsed = JSON.parse(quizResult.output_text || '{}');
+      const fallbackQuiz = pickUnused(QUIZ_BANK);
+      const opts = Array.isArray(parsed.options)
+        ? parsed.options.map((o: unknown) => String(o).trim().slice(0, 80)).filter(Boolean).slice(0, 3)
+        : [];
+      if (opts.length < 3) {
+        res.json(fallbackQuiz);
+        return;
+      }
+      const idx =
+        typeof parsed.correctIndex === 'number' && parsed.correctIndex >= 0 && parsed.correctIndex <= 2
+          ? parsed.correctIndex
+          : 0;
+      res.json({
+        question: String(parsed.question || fallbackQuiz.question).slice(0, 160),
+        options: opts,
+        correctIndex: idx,
+        rightReaction: String(parsed.rightReaction || fallbackQuiz.rightReaction).slice(0, 160),
+        wrongReaction: String(parsed.wrongReaction || fallbackQuiz.wrongReaction).slice(0, 160),
+      });
+    } catch (err) {
+      console.warn('Game endpoint fallback:', extractApiErrorMessage(err));
+      if (gameType === 'this_or_that') {
+        res.json(pickUnused(THIS_OR_THAT_BANK));
+      } else if (gameType === 'truth_or_dare') {
+        res.json(pickUnused(choice === 'dare' ? DARE_BANK : TRUTH_BANK));
+      } else {
+        res.json(pickUnused(QUIZ_BANK));
+      }
     }
   });
 

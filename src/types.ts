@@ -19,6 +19,51 @@ export interface SongDedication {
   line: string;
 }
 
+export type CoupleGameKind = 'tictactoe' | 'this_or_that' | 'truth_or_dare' | 'quiz';
+
+export type ChatGameState =
+  | {
+      kind: 'tictactoe';
+      board: Array<'user' | 'aanya' | null>;
+      turn: 'user' | 'aanya';
+      winner: 'user' | 'aanya' | 'draw' | null;
+      winningLine?: number[];
+      verdictText?: string;
+      userScore: number;
+      aanyaScore: number;
+    }
+  | {
+      kind: 'this_or_that';
+      question: string;
+      optionA: string;
+      optionB: string;
+      aanyaChoice: 'A' | 'B';
+      aanyaReasonMatch: string;
+      aanyaReasonMismatch: string;
+      userChoice?: 'A' | 'B';
+      isLoadingNext?: boolean;
+    }
+  | {
+      kind: 'truth_or_dare';
+      mode?: 'truth' | 'dare';
+      prompt?: string;
+      aanyaTease?: string;
+      isLoading?: boolean;
+      answered?: boolean;
+    }
+  | {
+      kind: 'quiz';
+      question: string;
+      options: string[];
+      correctIndex: number;
+      rightReaction: string;
+      wrongReaction: string;
+      selectedIndex?: number;
+      streak: number;
+      totalPlayed: number;
+      isLoadingNext?: boolean;
+    };
+
 export interface ChatMessage {
   id: string;
   sender: MessageSender;
@@ -35,6 +80,7 @@ export interface ChatMessage {
   actionTag?: SpecialAction;
   isVoiceNote?: boolean;
   voiceDuration?: number;
+  game?: ChatGameState;
 }
 
 export interface ChatApiRequest {
