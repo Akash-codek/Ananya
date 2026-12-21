@@ -19,7 +19,71 @@ const ai = new GoogleGenAI({
   },
 });
 
-const CHAT_MODEL = 'gemini-helium';
+const CHAT_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+
+interface FallbackInteractionParams {
+  system_instruction: string;
+  input:
+    | string
+    | Array<{
+        type: 'user_input' | 'model_output';
+        content: Array<{ type: 'text'; text: string }>;
+      }>;
+  generation_config?: { thinking_level: 'low' | 'medium' | 'high' | 'minimal' };
+  store?: boolean;
+  response_format?: {
+    type: 'text';
+    mime_type: 'application/json';
+    schema: Record<string, unknown>;
+  };
+}
+
+async function createInteractionWithFallback(params: FallbackInteractionParams) {
+  let lastError: unknown;
+  for (let i = 0; i < CHAT_MODELS.length; i += 1) {
+    const model = CHAT_MODELS[i];
+    try {
+      const result = await ai.interactions.create({
+        ...params,
+        model,
+        stream: false,
+      } as Parameters<typeof ai.interactions.create>[0]);
+      if (i > 0) {
+        console.warn(`Primary model rate-limited; replied using fallback model: ${model}`);
+      }
+      return result as { output_text?: string };
+    } catch (err) {
+      lastError = err;
+      const status = extractApiErrorStatus(err);
+      if (status === 429 && i < CHAT_MODELS.length - 1) {
+        console.warn(`Model ${model} returned 429; trying fallback model ${CHAT_MODELS[i + 1]}`);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
+function formatRateLimitMessage(rawMessage: string): string {
+  const retryMatch = rawMessage.match(/retry in\s+((?:\d+h)?(?:\s*\d+m)?(?:\s*\d+s)?)/i);
+  const rawRetry = retryMatch?.[1]?.trim();
+  const retryWindow = rawRetry
+    ? rawRetry.replace(/(\d+)h(\d+)m/i, '$1h $2m').replace(/(\d+)m(\d+)s/i, '$1m $2s')
+    : '';
+  const isDaily = /per day|daily|rpd/i.test(rawMessage);
+
+  if (isDaily && retryWindow) {
+    return `Daily free limit reached on your API key. Resets in ${retryWindow} (midnight Pacific / 1:30 PM IST).`;
+  }
+  if (isDaily) {
+    return 'Daily free limit reached on your API key. It resets at midnight Pacific (1:30 PM IST).';
+  }
+  if (retryWindow) {
+    return `Rate limit reached on your API key. Please retry in ${retryWindow}.`;
+  }
+  return 'Rate limit reached on your API key. Please wait a moment and try again.';
+}
 
 interface FallbackRule {
   id: string;
@@ -564,8 +628,7 @@ async function createServer() {
             ],
           });
 
-          const interaction = await ai.interactions.create({
-            model: CHAT_MODEL,
+          const interaction = await createInteractionWithFallback({
             system_instruction: systemInstruction,
             input: steps,
             generation_config: { thinking_level: 'low' },
@@ -604,8 +667,7 @@ async function createServer() {
 
       // 2) Handle Bollywood Song Dedication (structured JSON card)
       if (action === 'song') {
-        const songInteraction = await ai.interactions.create({
-          model: CHAT_MODEL,
+        const songInteraction = await createInteractionWithFallback({
           system_instruction: systemInstruction,
           input: `Pick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`,
           generation_config: { thinking_level: 'low' },
@@ -700,8 +762,7 @@ async function createServer() {
         });
       }
 
-      const interaction = await ai.interactions.create({
-        model: CHAT_MODEL,
+      const interaction = await createInteractionWithFallback({
         system_instruction: systemInstruction,
         input: steps,
         generation_config: { thinking_level: 'low' },
@@ -754,7 +815,7 @@ async function createServer() {
 
       if (status === 429) {
         res.status(429).json({
-          error: 'Rate limit reached on your API key. Please wait a few seconds and try again.',
+          error: formatRateLimitMessage(rawMessage),
         });
         return;
       }
