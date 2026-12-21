@@ -539,9 +539,6 @@ export default function App() {
           throw new Error(data.error || 'Could not reach Aanya right now.');
         }
 
-        const minPause = data.imageUrl ? 620 : action ? 520 : 360;
-        await new Promise((resolve) => window.setTimeout(resolve, minPause));
-
         if (data.imageId) {
           setSentPhotoIds((prev) =>
             prev.includes(data.imageId!) ? prev : [...prev, data.imageId!]

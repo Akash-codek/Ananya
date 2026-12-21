@@ -38,26 +38,63 @@ interface FallbackInteractionParams {
   };
 }
 
+const modelCooldownUntil = new Map<string, number>();
+
+function parseRetryDelayMs(rawMessage: string): number {
+  const retryMatch = rawMessage.match(
+    /retry in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?/i
+  );
+  if (retryMatch && (retryMatch[1] || retryMatch[2] || retryMatch[3])) {
+    const hours = Number(retryMatch[1] || 0);
+    const minutes = Number(retryMatch[2] || 0);
+    const seconds = Number(retryMatch[3] || 0);
+    const totalMs = (hours * 3600 + minutes * 60 + seconds) * 1000;
+    if (totalMs > 0) {
+      return Math.min(totalMs, 24 * 60 * 60 * 1000);
+    }
+  }
+  if (/per day|daily|rpd/i.test(rawMessage)) {
+    return 30 * 60 * 1000;
+  }
+  return 60 * 1000;
+}
+
 async function createInteractionWithFallback(params: FallbackInteractionParams) {
+  const now = Date.now();
+  const available = CHAT_MODELS.filter((m) => now >= (modelCooldownUntil.get(m) ?? 0));
+  const candidates =
+    available.length > 0
+      ? available
+      : [[...CHAT_MODELS].sort((a, b) => (modelCooldownUntil.get(a) ?? 0) - (modelCooldownUntil.get(b) ?? 0))[0]];
+
   let lastError: unknown;
-  for (let i = 0; i < CHAT_MODELS.length; i += 1) {
-    const model = CHAT_MODELS[i];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const model = candidates[i];
     try {
       const result = await ai.interactions.create({
         ...params,
         model,
         stream: false,
       } as Parameters<typeof ai.interactions.create>[0]);
-      if (i > 0) {
+      modelCooldownUntil.delete(model);
+      if (model !== CHAT_MODELS[0] && i === 0) {
+        console.info(`Skipped rate-limited ${CHAT_MODELS[0]} during cooldown; replied with ${model}`);
+      } else if (i > 0) {
         console.warn(`Primary model rate-limited; replied using fallback model: ${model}`);
       }
       return result as { output_text?: string };
     } catch (err) {
       lastError = err;
       const status = extractApiErrorStatus(err);
-      if (status === 429 && i < CHAT_MODELS.length - 1) {
-        console.warn(`Model ${model} returned 429; trying fallback model ${CHAT_MODELS[i + 1]}`);
-        continue;
+      if (status === 429) {
+        const cooldownMs = parseRetryDelayMs(extractApiErrorMessage(err));
+        modelCooldownUntil.set(model, Date.now() + cooldownMs);
+        if (i < candidates.length - 1) {
+          console.warn(
+            `Model ${model} returned 429; cooling down for ${Math.round(cooldownMs / 1000)}s and trying ${candidates[i + 1]}`
+          );
+          continue;
+        }
       }
       throw err;
     }
@@ -631,7 +668,7 @@ async function createServer() {
           const interaction = await createInteractionWithFallback({
             system_instruction: systemInstruction,
             input: steps,
-            generation_config: { thinking_level: 'low' },
+            generation_config: { thinking_level: 'minimal' },
             store: false,
           });
 
@@ -670,7 +707,7 @@ async function createServer() {
         const songInteraction = await createInteractionWithFallback({
           system_instruction: systemInstruction,
           input: `Pick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: 'minimal' },
           store: false,
           response_format: {
             type: 'text',
@@ -765,7 +802,7 @@ async function createServer() {
       const interaction = await createInteractionWithFallback({
         system_instruction: systemInstruction,
         input: steps,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal' },
         store: false,
       });
 
