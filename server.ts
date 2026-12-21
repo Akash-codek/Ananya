@@ -11,24 +11,26 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Shared server-side Gemini client
+// Shared server-side Gemini client (attempts: 1 disables slow 32s SDK retry loops so failover happens immediately)
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
     headers: { 'User-Agent': 'aistudio-build' },
+    retryOptions: { attempts: 1 },
   },
 });
 
-// Dedicated v1beta client for TTS (gemini-3.8-flash-lite-tts requires v1beta)
+// Dedicated v1beta client for TTS (gemini-3.8-flash-tts / flash-lite-tts require v1beta)
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
   httpOptions: {
     headers: { 'User-Agent': 'aistudio-build' },
+    retryOptions: { attempts: 1 },
   },
 });
 
-const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+const TTS_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
 const TTS_VOICE = 'Zephyr';
 const TTS_CACHE_LIMIT = 40;
 const ttsCache = new Map<string, Buffer>();
@@ -149,7 +151,7 @@ function buildTtsStyle(mood: MoodKey): string {
   return 'Bright, cheerful, bubbly young Indian woman in her early 20s sending a candid WhatsApp voice note to someone she loves. Sound genuinely human with natural smiles, gentle pauses, light playful warmth, and real emotional expression—never flat or robotic. Pronounce every Hindi and English Hinglish word smoothly with a soft, authentic Indian accent and casual conversational pacing, including natural fillers like hmm, aha, uff, and arey.';
 }
 
-const CHAT_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
 
 interface FallbackInteractionParams {
   system_instruction: string;
