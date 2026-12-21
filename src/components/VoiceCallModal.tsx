@@ -37,6 +37,7 @@ interface VoiceCallResult {
 
 interface VoiceCallModalProps {
   open: boolean;
+  sessionId?: string;
   isMuted: boolean;
   userName: string;
   mood: AanyaMood;
@@ -47,6 +48,7 @@ interface VoiceCallModalProps {
 
 export function VoiceCallModal({
   open,
+  sessionId,
   isMuted,
   userName,
   mood,
@@ -66,6 +68,7 @@ export function VoiceCallModal({
   const [showTextBox, setShowTextBox] = useState(false);
 
   const openRef = useRef(open);
+  const sessionIdRef = useRef(sessionId);
   const micMutedRef = useRef(micMuted);
   const speakerMutedRef = useRef(speakerMuted);
   const moodRef = useRef(mood);
@@ -83,6 +86,10 @@ export function VoiceCallModal({
   useEffect(() => {
     openRef.current = open;
   }, [open]);
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
@@ -169,11 +176,12 @@ export function VoiceCallModal({
         if (seq !== turnSeqRef.current || !openRef.current) return;
         stopSpeaking();
         resumeListeningAfterSpeech(seq);
-      }, 15_000);
+      }, 20_000);
 
       speakAsAanya(line, {
         muted: false,
         mood: lineMood,
+        sessionId: sessionIdRef.current,
         onStart: () => {
           if (seq !== turnSeqRef.current || !openRef.current) return;
           setPhase('speaking');

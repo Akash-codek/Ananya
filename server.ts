@@ -3,7 +3,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,23 +30,280 @@ const audioAi = new GoogleGenAI({
   },
 });
 
+// Dedicated v1beta client for Gemini Live API (BidiGenerateContent requires v1beta)
+const liveAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+    retryOptions: { attempts: 1 },
+  },
+});
+
+const LIVE_TTS_MODEL = 'gemini-4-live';
 const TTS_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
 const TTS_VOICE = 'Zephyr';
 const TTS_CACHE_LIMIT = 40;
 const ttsCache = new Map<string, Buffer>();
 const ttsModelCooldownUntil = new Map<string, number>();
 
+function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitDepth = 16): Buffer {
+  const byteAlign = (bitDepth / 8) * channels;
+  const alignedLen = pcm.length - (pcm.length % byteAlign);
+  const data = alignedLen === pcm.length ? pcm : pcm.subarray(0, alignedLen);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * byteAlign, 28);
+  header.writeUInt16LE(byteAlign, 32);
+  header.writeUInt16LE(bitDepth, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+function parseSampleRateFromMime(mimeType?: string): number {
+  if (!mimeType) return 24000;
+  const match = mimeType.match(/rate=(\d+)/i);
+  const parsed = match ? Number(match[1]) : 24000;
+  return Number.isFinite(parsed) && parsed >= 8000 && parsed <= 48000 ? parsed : 24000;
+}
+
+async function synthesizeWithLiveApi(
+  cleanText: string,
+  mood: MoodKey,
+  timeoutMs = 18000
+): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let sampleRate = 24000;
+    let settled = false;
+    let sessionRef: { close: () => void } | null = null;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (sessionRef) {
+        try {
+          sessionRef.close();
+        } catch {
+          // Ignore close errors
+        }
+        sessionRef = null;
+      }
+    };
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = (wav: Buffer) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(wav);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error('Live voice synthesis timed out.'));
+    }, timeoutMs);
+
+    const style = buildTtsStyle(mood);
+    const systemInstruction = `You are a strict verbatim text-to-speech reader. Speak ONLY the exact Hinglish text after "Read verbatim:" word for word. Never reply to it, never greet, never add commentary, and never skip words. Voice style: ${style}`;
+
+    void liveAi.live
+      .connect({
+        model: LIVE_TTS_MODEL,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } },
+          },
+          systemInstruction,
+        },
+        callbacks: {
+          onmessage: (message) => {
+            if (settled) return;
+            const parts = message.serverContent?.modelTurn?.parts ?? [];
+            for (const part of parts) {
+              if (part.inlineData?.data) {
+                if (part.inlineData.mimeType && chunks.length === 0) {
+                  sampleRate = parseSampleRateFromMime(part.inlineData.mimeType);
+                }
+                chunks.push(Buffer.from(part.inlineData.data, 'base64'));
+              }
+            }
+            if (message.serverContent?.turnComplete) {
+              if (chunks.length === 0) {
+                fail(new Error('Live voice returned no audio.'));
+                return;
+              }
+              succeed(wrapPcmAsWav(Buffer.concat(chunks), sampleRate));
+            }
+          },
+          onerror: (err) => {
+            fail(err instanceof Error ? err : new Error(String((err as { message?: string })?.message || err)));
+          },
+          onclose: (event) => {
+            if (!settled) {
+              if (chunks.length > 0) {
+                succeed(wrapPcmAsWav(Buffer.concat(chunks), sampleRate));
+              } else {
+                const reason = (event as { reason?: string })?.reason || 'Live voice session closed.';
+                fail(new Error(reason));
+              }
+            }
+          },
+        },
+      })
+      .then((session) => {
+        if (settled) {
+          try {
+            session.close();
+          } catch {
+            // Ignore close errors
+          }
+          return;
+        }
+        sessionRef = session;
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `Read verbatim: ${cleanText}` }] }],
+          turnComplete: true,
+        });
+      })
+      .catch(fail);
+  });
+}
+
+const SESSION_STATE_LIMIT = 200;
+const sessionBlockedChatModels = new Map<string, Set<string>>();
+const sessionBlockedTtsModels = new Map<string, Set<string>>();
+
+function normalizeSessionId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned;
+}
+
+function getSessionBlockedSet(store: Map<string, Set<string>>, sessionId: string): Set<string> | null {
+  if (!sessionId) return null;
+  const hit = store.get(sessionId);
+  if (!hit) return null;
+  // Refresh LRU order
+  store.delete(sessionId);
+  store.set(sessionId, hit);
+  return hit;
+}
+
+function markSessionModelBlocked(
+  store: Map<string, Set<string>>,
+  sessionId: string,
+  model: string
+): void {
+  if (!sessionId) return;
+  let blocked = store.get(sessionId);
+  if (!blocked) {
+    blocked = new Set<string>();
+  } else {
+    store.delete(sessionId);
+  }
+  blocked.add(model);
+  store.set(sessionId, blocked);
+  if (store.size > SESSION_STATE_LIMIT) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey) store.delete(oldestKey);
+  }
+}
+
+function buildAllTtsCooldownError(sessionExhausted = false): Error {
+  const now = Date.now();
+  const remaining = [LIVE_TTS_MODEL, ...TTS_MODELS].map((m) =>
+    Math.max(0, (ttsModelCooldownUntil.get(m) ?? 0) - now)
+  );
+  const soonestMs = Math.min(...remaining);
+  const isShortCooldown = !sessionExhausted && soonestMs > 0 && soonestMs < 5 * 60 * 1000;
+  const msg = isShortCooldown
+    ? `Voice rate limit reached briefly. Please retry in ${Math.max(1, Math.ceil(soonestMs / 1000))}s.`
+    : 'Daily free voice limit reached on your API key. Using device voice until reset.';
+  const err = new Error(msg) as Error & { status?: number; sessionExhausted?: boolean };
+  err.status = 429;
+  err.sessionExhausted = sessionExhausted;
+  return err;
+}
+
+async function createTtsWavWithFallback(
+  cleanText: string,
+  mood: MoodKey,
+  sessionId = ''
+): Promise<Buffer> {
+  const now = Date.now();
+  const sessionBlocked = getSessionBlockedSet(sessionBlockedTtsModels, sessionId);
+  let lastError: unknown;
+
+  // Primary: gemini-4-live (same Zephyr voice, ~700ms TTFB, avoids the 10 req/day Free Tier wall of 3.8-tts)
+  const liveBlockedForSession = sessionBlocked?.has(LIVE_TTS_MODEL) ?? false;
+  if (!liveBlockedForSession && now >= (ttsModelCooldownUntil.get(LIVE_TTS_MODEL) ?? 0)) {
+    try {
+      const wav = await synthesizeWithLiveApi(cleanText, mood);
+      ttsModelCooldownUntil.delete(LIVE_TTS_MODEL);
+      return wav;
+    } catch (err) {
+      lastError = err;
+      const status = extractApiErrorStatus(err);
+      const rawMessage = extractApiErrorMessage(err);
+      const isQuota = status === 429 || /quota|rate.?limit|resource.?exhausted/i.test(rawMessage);
+      if (isQuota) {
+        const cooldownMs = parseRetryDelayMs(rawMessage);
+        ttsModelCooldownUntil.set(LIVE_TTS_MODEL, Date.now() + cooldownMs);
+      }
+      // Once blocked/failed in this session, don't check it again until a new session opens
+      markSessionModelBlocked(sessionBlockedTtsModels, sessionId, LIVE_TTS_MODEL);
+      console.warn(
+        `TTS model ${LIVE_TTS_MODEL} ${isQuota ? 'rate-limited' : `failed (${rawMessage})`}; pinned fallback TTS for this session.`
+      );
+    }
+  }
+
+  // Fallback: dedicated TTS models (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts)
+  try {
+    const interaction = (await createTtsWithFallback(cleanText, mood, false, sessionId)) as {
+      output_audio?: { data?: string };
+    };
+    const audioData = interaction.output_audio?.data;
+    if (!audioData) {
+      throw new Error('No audio returned by TTS.');
+    }
+    return Buffer.from(audioData, 'base64');
+  } catch (err) {
+    lastError = err;
+    throw lastError;
+  }
+}
+
 async function createTtsWithFallback(
   cleanText: string,
   mood: MoodKey,
-  stream: boolean
+  stream: boolean,
+  sessionId = ''
 ): Promise<unknown> {
   const now = Date.now();
-  const available = TTS_MODELS.filter((m) => now >= (ttsModelCooldownUntil.get(m) ?? 0));
+  const sessionBlocked = getSessionBlockedSet(sessionBlockedTtsModels, sessionId);
+  const available = TTS_MODELS.filter(
+    (m) => !(sessionBlocked?.has(m) ?? false) && now >= (ttsModelCooldownUntil.get(m) ?? 0)
+  );
   if (available.length === 0) {
-    const err = new Error('Daily free voice limit reached on your API key. Using device voice until reset.');
-    (err as Error & { status?: number }).status = 429;
-    throw err;
+    const allSessionBlocked = Boolean(
+      sessionBlocked && [LIVE_TTS_MODEL, ...TTS_MODELS].every((m) => sessionBlocked.has(m))
+    );
+    throw buildAllTtsCooldownError(allSessionBlocked);
   }
 
   let lastError: unknown;
@@ -80,24 +337,25 @@ async function createTtsWithFallback(
         store: false,
       } as Parameters<typeof audioAi.interactions.create>[0]);
       ttsModelCooldownUntil.delete(model);
-      if (model !== TTS_MODELS[0] && i === 0) {
-        console.info(`Skipped rate-limited ${TTS_MODELS[0]}; synthesized voice with ${model}`);
-      } else if (i > 0) {
-        console.warn(`Primary TTS model rate-limited; switched to fallback model: ${model}`);
+      if (i > 0) {
+        console.warn(`Switched TTS to fallback model for this session: ${model}`);
       }
       return result;
     } catch (err) {
       lastError = err;
       const status = extractApiErrorStatus(err);
-      if (status === 429) {
+      const isQuota = status === 429;
+      if (isQuota) {
         const cooldownMs = parseRetryDelayMs(extractApiErrorMessage(err));
         ttsModelCooldownUntil.set(model, Date.now() + cooldownMs);
-        if (i < available.length - 1) {
-          console.warn(
-            `TTS model ${model} returned 429; cooling down for ${Math.round(cooldownMs / 1000)}s and trying ${available[i + 1]}`
-          );
-          continue;
-        }
+      }
+      // Once failed/rate-limited in this session, skip it for the rest of the session
+      markSessionModelBlocked(sessionBlockedTtsModels, sessionId, model);
+      if (i < available.length - 1) {
+        console.warn(
+          `TTS model ${model} ${isQuota ? 'returned 429' : 'failed'}; pinned out for this session and trying ${available[i + 1]}`
+        );
+        continue;
       }
       throw err;
     }
@@ -191,9 +449,12 @@ function parseRetryDelayMs(rawMessage: string): number {
   return 60 * 1000;
 }
 
-async function createInteractionWithFallback(params: FallbackInteractionParams) {
+async function createInteractionWithFallback(params: FallbackInteractionParams, sessionId = '') {
   const now = Date.now();
-  const available = CHAT_MODELS.filter((m) => now >= (modelCooldownUntil.get(m) ?? 0));
+  const sessionBlocked = getSessionBlockedSet(sessionBlockedChatModels, sessionId);
+  const available = CHAT_MODELS.filter(
+    (m) => !(sessionBlocked?.has(m) ?? false) && now >= (modelCooldownUntil.get(m) ?? 0)
+  );
   const candidates =
     available.length > 0
       ? available
@@ -209,10 +470,8 @@ async function createInteractionWithFallback(params: FallbackInteractionParams) 
         stream: false,
       } as Parameters<typeof ai.interactions.create>[0]);
       modelCooldownUntil.delete(model);
-      if (model !== CHAT_MODELS[0] && i === 0) {
-        console.info(`Skipped rate-limited ${CHAT_MODELS[0]} during cooldown; replied with ${model}`);
-      } else if (i > 0) {
-        console.warn(`Primary model rate-limited; replied using fallback model: ${model}`);
+      if (i > 0) {
+        console.warn(`Switched chat to fallback model for this session: ${model}`);
       }
       return result as { output_text?: string };
     } catch (err) {
@@ -221,9 +480,10 @@ async function createInteractionWithFallback(params: FallbackInteractionParams) 
       if (status === 429) {
         const cooldownMs = parseRetryDelayMs(extractApiErrorMessage(err));
         modelCooldownUntil.set(model, Date.now() + cooldownMs);
+        markSessionModelBlocked(sessionBlockedChatModels, sessionId, model);
         if (i < candidates.length - 1) {
           console.warn(
-            `Model ${model} returned 429; cooling down for ${Math.round(cooldownMs / 1000)}s and trying ${candidates[i + 1]}`
+            `Model ${model} returned 429; pinned out for this session and trying ${candidates[i + 1]}`
           );
           continue;
         }
@@ -713,9 +973,10 @@ async function createServer() {
         return;
       }
 
-      const body = req.body as { text?: unknown; mood?: unknown };
+      const body = req.body as { text?: unknown; mood?: unknown; sessionId?: unknown };
       const rawText = typeof body?.text === 'string' ? body.text : '';
       const mood = normalizeMood(body?.mood);
+      const sessionId = normalizeSessionId(body?.sessionId);
       const cleanText = cleanTextForSpeech(rawText);
       if (!cleanText) {
         res.status(400).json({ error: 'No speakable text provided.' });
@@ -729,25 +990,21 @@ async function createServer() {
         return;
       }
 
-      const interaction = (await createTtsWithFallback(cleanText, mood, false)) as {
-        output_audio?: { data?: string };
-      };
-
-      const audioData = interaction.output_audio?.data;
-      if (!audioData) {
-        res.status(502).json({ error: 'No audio returned by TTS.' });
-        return;
-      }
-
-      const wavBuffer = Buffer.from(audioData, 'base64');
+      const wavBuffer = await createTtsWavWithFallback(cleanText, mood, sessionId);
       setCachedTts(cacheKey, wavBuffer);
       res.status(200).type('audio/wav').set('Cache-Control', 'private, max-age=86400').send(wavBuffer);
     } catch (err) {
       const status = extractApiErrorStatus(err);
       const rawMessage = extractApiErrorMessage(err);
+      const sessionExhausted = Boolean((err as { sessionExhausted?: boolean })?.sessionExhausted);
       if (status === 429) {
-        console.warn('TTS API quota reached:', rawMessage);
-        res.status(429).json({ error: formatRateLimitMessage(rawMessage) });
+        if (!sessionExhausted) {
+          console.warn('TTS API quota reached:', rawMessage);
+        }
+        res.status(429).json({
+          error: formatRateLimitMessage(rawMessage),
+          sessionExhausted,
+        });
         return;
       }
       console.error('TTS API error:', status, rawMessage);
@@ -769,16 +1026,17 @@ async function createServer() {
         return;
       }
 
-      const body = req.body as { text?: unknown; mood?: unknown };
+      const body = req.body as { text?: unknown; mood?: unknown; sessionId?: unknown };
       const rawText = typeof body?.text === 'string' ? body.text : '';
       const mood = normalizeMood(body?.mood);
+      const sessionId = normalizeSessionId(body?.sessionId);
       const cleanText = cleanTextForSpeech(rawText);
       if (!cleanText) {
         res.status(400).json({ error: 'No speakable text provided.' });
         return;
       }
 
-      const stream = (await createTtsWithFallback(cleanText, mood, true)) as AsyncIterable<{
+      const stream = (await createTtsWithFallback(cleanText, mood, true, sessionId)) as AsyncIterable<{
         event_type?: string;
         delta?: { type?: string; data?: string };
       }>;
@@ -839,6 +1097,7 @@ async function createServer() {
         timeZone?: unknown;
         memories?: unknown;
         isVoiceCall?: unknown;
+        sessionId?: unknown;
       };
 
       if (!Array.isArray(body?.messages)) {
@@ -866,6 +1125,7 @@ async function createServer() {
         : [];
 
       const mood: MoodKey = normalizeMood(body.mood);
+      const sessionId = normalizeSessionId(body.sessionId);
       const isVoiceCall = Boolean(body.isVoiceCall);
 
       const userName =
@@ -968,7 +1228,7 @@ async function createServer() {
             input: steps,
             generation_config: { thinking_level: 'minimal' },
             store: false,
-          });
+          }, sessionId);
 
           const caption =
             parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText ||
@@ -1032,7 +1292,7 @@ async function createServer() {
               required: ['title', 'artist', 'movie', 'line', 'reply'],
             },
           },
-        });
+        }, sessionId);
 
         const parsed = JSON.parse(songInteraction.output_text?.trim() || '{}') as {
           title?: string;
@@ -1125,7 +1385,7 @@ async function createServer() {
         input: steps,
         generation_config: { thinking_level: 'minimal' },
         store: false,
-      });
+      }, sessionId);
 
       const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
       const replyText = parsedReply.cleanText;

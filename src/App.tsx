@@ -252,6 +252,9 @@ export default function App() {
   const voiceDraftRef = useRef('');
   const recordingSecondsRef = useRef(0);
   const callHistoryRef = useRef<Array<{ sender: 'user' | 'aanya'; text: string }>>([]);
+  const chatSessionIdRef = useRef<string>(createId('chat'));
+  const [callSessionId, setCallSessionId] = useState<string>('');
+  const callSessionIdRef = useRef<string>('');
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -406,6 +409,7 @@ export default function App() {
       speakAsAanya(msg.text, {
         muted: false,
         mood,
+        sessionId: chatSessionIdRef.current,
         onEnd: () => setSpeakingId(null),
       });
     },
@@ -550,6 +554,7 @@ export default function App() {
           userName: userName.trim(),
           memories: memoriesForTurn,
           action,
+          sessionId: chatSessionIdRef.current,
           localHour: now.getHours(),
           localTime,
           localDate,
@@ -616,6 +621,7 @@ export default function App() {
           speakAsAanya(replyMessage.text, {
             muted: false,
             mood,
+            sessionId: chatSessionIdRef.current,
             onEnd: () => setSpeakingId((cur) => (cur === replyMessage.id ? null : cur)),
           });
         }
@@ -815,6 +821,7 @@ export default function App() {
             userName: userName.trim(),
             memories: memoriesForTurn,
             isVoiceCall: true,
+            sessionId: callSessionIdRef.current || undefined,
             localHour: now.getHours(),
             localTime: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
             localDate: now.toLocaleDateString([], {
@@ -895,6 +902,7 @@ export default function App() {
       window.speechSynthesis.cancel();
     }
     setSpeakingId(null);
+    chatSessionIdRef.current = createId('chat');
     setMessages([getIndianGreeting(userName)]);
     setSentPhotoIds([]);
     setReplyTarget(null);
@@ -1230,6 +1238,9 @@ export default function App() {
                 unlockSpeechAudio();
                 stopSpeaking();
                 setSpeakingId(null);
+                const nextCallSessionId = createId('call');
+                callSessionIdRef.current = nextCallSessionId;
+                setCallSessionId(nextCallSessionId);
                 setCallOpen(true);
               }}
               aria-label="Start voice call with Aanya"
@@ -1622,12 +1633,15 @@ export default function App() {
       {/* Live Voice Call Overlay */}
       <VoiceCallModal
         open={callOpen}
+        sessionId={callSessionId}
         isMuted={isMuted}
         userName={userName}
         mood={mood}
         onChangeMood={setMood}
         onClose={() => {
           callHistoryRef.current = [];
+          callSessionIdRef.current = '';
+          setCallSessionId('');
           setCallOpen(false);
         }}
         onVoiceTurn={handleVoiceCallTurn}

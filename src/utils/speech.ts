@@ -52,8 +52,9 @@ export function isSpeechSynthesisSupported(): boolean {
 // Client-side cache of generated natural Hinglish audio clips (replays are instant & use 0 API calls)
 const AUDIO_CACHE_LIMIT = 30;
 const PCM_SAMPLE_RATE = 24000;
-const UNARY_TTS_TIMEOUT_MS = 13500;
+const UNARY_TTS_TIMEOUT_MS = 18000;
 const audioUrlCache = new Map<string, string>();
+const exhaustedTtsSessions = new Set<string>();
 let activeAudio: HTMLAudioElement | null = null;
 let activeAbort: AbortController | null = null;
 let activeFinish: (() => void) | null = null;
@@ -314,6 +315,7 @@ export function speakAsAanya(
   options?: {
     muted?: boolean;
     mood?: AanyaMood;
+    sessionId?: string;
     onStart?: () => void;
     onEnd?: () => void;
   }
@@ -352,12 +354,18 @@ export function speakAsAanya(
     return;
   }
 
+  const sessionId = options?.sessionId?.trim() || '';
+  if (sessionId && exhaustedTtsSessions.has(sessionId)) {
+    speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
+    return;
+  }
+
   const controller = new AbortController();
   activeAbort = controller;
 
   void (async () => {
     try {
-      // Fast unary WAV path (gemini-3.8-flash-tts returns complete WAV in ~2.5s vs ~17s streaming)
+      // Fast unary WAV path (gemini-4-live returns complete WAV with Zephyr voice)
       let response: Response;
       try {
         response = await fetchWithTimeout(
@@ -365,7 +373,7 @@ export function speakAsAanya(
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: cleanText, mood }),
+            body: JSON.stringify({ text: cleanText, mood, ...(sessionId ? { sessionId } : {}) }),
           },
           controller,
           UNARY_TTS_TIMEOUT_MS
@@ -381,6 +389,16 @@ export function speakAsAanya(
       if (activeAbort === controller) activeAbort = null;
 
       if (!response.ok) {
+        if (sessionId && response.status === 429) {
+          try {
+            const errData = (await response.json()) as { sessionExhausted?: boolean };
+            if (errData?.sessionExhausted) {
+              exhaustedTtsSessions.add(sessionId);
+            }
+          } catch {
+            // Ignore JSON parse errors
+          }
+        }
         speakWithBrowserFallback(cleanText, seq, mood, options?.onStart, finish);
         return;
       }
