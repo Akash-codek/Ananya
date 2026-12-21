@@ -122,7 +122,10 @@ function setCachedAudioUrl(key: string, url: string): void {
 function cleanTextForSpeech(text: string): string {
   return text
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
-    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/\*[^*\n]{1,80}\*/g, ' ')
+    .replace(/\[[^\]\n]{1,80}\]/g, ' ')
+    .replace(/\([^)\n]{1,80}\)/g, ' ')
+    .replace(/\*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }

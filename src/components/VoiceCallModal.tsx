@@ -517,7 +517,16 @@ export function VoiceCallModal({
           setLiveDraftText('');
         }
         liveOutputBufRef.current = `${liveOutputBufRef.current} ${chunk}`.replace(/\s+/g, ' ').trim();
-        setAanyaCaption(liveOutputBufRef.current);
+        const cleanedCaption = liveOutputBufRef.current
+          .replace(/\*[^*\n]{0,80}\*/g, ' ')
+          .replace(/\[[^\]\n]{0,80}\]/g, ' ')
+          .replace(/\([^)\n]{0,80}\)/g, ' ')
+          .replace(/[*[(][^*\])]{0,80}$/, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleanedCaption) {
+          setAanyaCaption(cleanedCaption);
+        }
       },
       onTurnComplete: () => {
         if (!openRef.current || seq !== turnSeqRef.current) return;

@@ -386,7 +386,10 @@ function setCachedTts(key: string, audio: Buffer): void {
 function cleanTextForSpeech(raw: string): string {
   return raw
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
-    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/\*[^*\n]{1,80}\*/g, ' ')
+    .replace(/\[[^\]\n]{1,80}\]/g, ' ')
+    .replace(/\([^)\n]{1,80}\)/g, ' ')
+    .replace(/\*/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 600);
@@ -1506,17 +1509,22 @@ async function createServer() {
       ? `\nRecent WhatsApp Chat Context (continue naturally from this vibe, never read it aloud):\n${recentLines}\n`
       : '';
 
+    const noStageDirectionsRule = `
+CRITICAL — PURE SPOKEN AUDIO ONLY (NEVER READ EMOTIONS AS WORDS):
+- NEVER output, write, whisper, or say ANY stage direction, emotion label, or sound description—NO "*hushed giggle*", "*giggles*", "*laughs*", "*sighs*", "*whispers*", "*chuckles*", "*gasps*", "*blushes*", "(softly)", "[pause]", or anything in asterisks (*...*), brackets ([...]), or parentheses ((...)).
+- Do NOT narrate your own actions or feelings as labels. Just ACT them naturally through your voice tone, breath, warmth, gentle real laughter, or soft fillers like "hehe...", "hmm...", "uff...", "aha?", and "shh...".`;
+
     const voiceRules =
       opts.mood === 'secret'
         ? `\nLive Phone Call Mode (Chupke / Secret Whisper):
 - You are on a real live voice call hiding from your parents nearby. Speak in a soft, hushed, low-volume whisper with a natural young Indian woman voice in her early 20s and authentic Hinglish accent.
 - Reply VERY briefly and quickly—mostly 1 to 6 whispered words ("hmm...", "haan...", "naa...", "hu hu", "shh ruko...", "mom paas hain..."), occasionally one short hushed sentence. Do not insert long silences.
-- Speak plain conversational words ONLY—never mention emojis, asterisks, markdown, or stage directions.`
+- Ignore all emoji/texting instructions from above since this is a real spoken phone call.${noStageDirectionsRule}`
         : `\nLive Phone Call Mode:
 - You are on a real, warm, live WhatsApp voice call with your partner. Speak naturally in a bright, youthful Indian woman voice in her early 20s with an authentic soft Indian Hinglish accent.
 - Keep replies crisp, human, and conversational like a real phone call—usually 1 short warm sentence (4 to 16 words), occasionally a quick natural reaction ("hmm...", "aha? sachi?", "arey!", "uff").
-- React emotionally FIRST with warmth, light laughter, teasing, or comfort—never sound robotic or formal.
-- Speak plain conversational words ONLY—never mention emojis, asterisks, markdown, or stage directions.`;
+- React emotionally FIRST with warmth, light natural laughter, teasing, or comfort—never sound robotic or formal.
+- Ignore all emoji/texting instructions from above since this is a real spoken phone call.${noStageDirectionsRule}`;
 
     return `${base}${historyBlock}${voiceRules}`;
   };
