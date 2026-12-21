@@ -4,6 +4,7 @@ import {
   CheckCheck,
   Clock,
   ImageIcon,
+  Lock,
   Mic,
   Music2,
   Pause,
@@ -93,7 +94,8 @@ export function MessageBubble({
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const isUser = message.sender === 'user';
-  const hasImage = Boolean(message.imageUrl);
+  const isViewOnce = Boolean(message.isViewOnce);
+  const hasImage = Boolean(message.imageUrl) && !isViewOnce;
   const hasSong = Boolean(message.song);
   const hasGame = Boolean(message.game);
   const timeLabel = formatMessageTime(message.timestamp);
@@ -223,6 +225,38 @@ export function MessageBubble({
               {message.replyTo.text}
             </p>
           </button>
+        )}
+
+        {/* WhatsApp View Once private photo */}
+        {isViewOnce && (
+          !message.viewOnceOpened && message.imageUrl ? (
+            <button
+              type="button"
+              onClick={() => onImageClick(message)}
+              aria-label="Open private view-once photo"
+              className="mb-1.5 w-full min-w-[228px] px-3 py-2.5 rounded-xl bg-[#f0f6f4] dark:bg-[#172429] hover:bg-[#e7f3ef] dark:hover:bg-[#1d2e35] border border-[#dce7e3] dark:border-[#2a3942] flex items-center gap-3 text-left transition-colors cursor-pointer"
+            >
+              <span className="w-8 h-8 rounded-full border-2 border-dashed border-[#00a884] text-[#008069] dark:text-[#00a884] text-[13px] font-bold flex items-center justify-center shrink-0">
+                1
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] font-semibold text-[#111b21] dark:text-[#e9edef] leading-tight">
+                  Photo
+                </p>
+                <p className="text-[11.5px] text-[#008069] dark:text-[#00a884] mt-0.5">
+                  Tap to view once
+                </p>
+              </div>
+              <Lock className="w-4 h-4 text-[#008069] dark:text-[#00a884] shrink-0" />
+            </button>
+          ) : (
+            <div className="mb-1.5 min-w-[220px] px-3 py-2 rounded-xl bg-[#f6f7f8] dark:bg-[#182229] border border-[#e3e8eb] dark:border-[#26343d] flex items-center gap-2.5 text-[#667781] dark:text-[#8696a0]">
+              <span className="w-7 h-7 rounded-full border border-dashed border-[#8696a0]/60 text-[12px] font-semibold flex items-center justify-center shrink-0 opacity-75">
+                1
+              </span>
+              <span className="text-[13.5px] italic">Opened</span>
+            </div>
+          )
         )}
 
         {/* WhatsApp image bubble */}

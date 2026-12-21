@@ -19,7 +19,23 @@ export interface SongDedication {
   line: string;
 }
 
-export type CoupleGameKind = 'tictactoe' | 'this_or_that' | 'truth_or_dare' | 'quiz';
+export type CoupleGameKind =
+  | 'tictactoe'
+  | 'this_or_that'
+  | 'truth_or_dare'
+  | 'quiz'
+  | 'twenty_questions'
+  | 'rapid_fire'
+  | 'complete_shayari';
+
+export interface CoupleScoreboard {
+  youWins: number;
+  aanyaWins: number;
+  gamesPlayed: number;
+  lovePoints: number;
+  bestStreak: number;
+  currentStreak: number;
+}
 
 export type ChatGameState =
   | {
@@ -62,6 +78,42 @@ export type ChatGameState =
       streak: number;
       totalPlayed: number;
       isLoadingNext?: boolean;
+    }
+  | {
+      kind: 'twenty_questions';
+      category: string;
+      secretItem: string;
+      hintText?: string;
+      maxQuestions: number;
+      qaLog: Array<{ question: string; answer: string; isCorrect?: boolean }>;
+      status: 'playing' | 'won' | 'lost' | 'gave_up';
+      verdictText?: string;
+      isLoading?: boolean;
+      isLoadingNext?: boolean;
+    }
+  | {
+      kind: 'rapid_fire';
+      questions: Array<{
+        question: string;
+        optionA: string;
+        optionB: string;
+        aanyaChoice: 'A' | 'B';
+        matchNote: string;
+        mismatchNote: string;
+      }>;
+      currentIndex: number;
+      answers: Array<'A' | 'B'>;
+      isLoadingNext?: boolean;
+    }
+  | {
+      kind: 'complete_shayari';
+      lineOne: string;
+      rhymeHint?: string;
+      userLineTwo?: string;
+      rating?: string;
+      aanyaReaction?: string;
+      isLoading?: boolean;
+      isLoadingNext?: boolean;
     };
 
 export interface ChatMessage {
@@ -73,6 +125,8 @@ export interface ChatMessage {
   imageUrl?: string;
   imageId?: string;
   imageAlt?: string;
+  isViewOnce?: boolean;
+  viewOnceOpened?: boolean;
   isError?: boolean;
   reaction?: string;
   replyTo?: ReplyQuote;
@@ -92,7 +146,13 @@ export interface ChatApiRequest {
   }>;
   requestPhoto?: boolean;
   sentPhotoIds?: string[];
-  customPhotos?: Array<{ id: string; label: string; aiDescription?: string }>;
+  customPhotos?: Array<{
+    id: string;
+    label: string;
+    category?: CustomPhotoCategory;
+    keywords?: string[];
+    aiDescription?: string;
+  }>;
   mood?: AanyaMood;
   userName?: string;
   action?: SpecialAction;
@@ -104,10 +164,14 @@ export interface ChatApiRequest {
   isVoiceCall?: boolean;
 }
 
+export type CustomPhotoCategory = 'selfie' | 'private';
+
 export interface CustomAanyaPhoto {
   id: string;
   dataUrl: string;
   label: string;
+  category?: CustomPhotoCategory;
+  keywords?: string[];
   aiDescription?: string;
   statusCaption?: string;
   addedAt?: number;
@@ -126,6 +190,7 @@ export interface ChatApiResponse {
   imageId?: string;
   imageAlt?: string;
   isCustomPhoto?: boolean;
+  isPrivatePhoto?: boolean;
   photoFallback?: boolean;
   isPhotoRequest: boolean;
   isVoiceNote?: boolean;

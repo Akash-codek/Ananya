@@ -888,6 +888,67 @@ function detectShortReplyQuestion(text: string): boolean {
   return SHORT_REPLY_QUESTION_PATTERNS.some((regex) => regex.test(normalized));
 }
 
+interface IncomingCustomPhoto {
+  id: string;
+  label: string;
+  category: 'selfie' | 'private';
+  keywords: string[];
+  aiDescription: string;
+}
+
+function findKeywordMatchedPhoto(
+  userText: string,
+  photos: IncomingCustomPhoto[],
+  sentPhotoIds: string[]
+): { photo: IncomingCustomPhoto; matchedKeywords: string[] } | null {
+  const trimmed = userText.trim();
+  if (!trimmed || photos.length === 0) return null;
+  const lowerText = trimmed.toLowerCase();
+  const sentSet = new Set(sentPhotoIds);
+  const lastSentId = sentPhotoIds[sentPhotoIds.length - 1];
+
+  const scored: Array<{ photo: IncomingCustomPhoto; score: number; matchedKeywords: string[] }> = [];
+
+  for (const photo of photos) {
+    if (!photo.keywords || photo.keywords.length === 0) continue;
+    let score = 0;
+    const matchedKeywords: string[] = [];
+    for (const kw of photo.keywords) {
+      if (!kw) continue;
+      if (kw.includes(' ')) {
+        if (lowerText.includes(kw)) {
+          score += 3 + kw.length * 0.05;
+          matchedKeywords.push(kw);
+        }
+      } else {
+        const boundary = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegex(kw)}(?:$|[^\\p{L}\\p{N}])`, 'iu');
+        if (boundary.test(trimmed)) {
+          score += 2 + kw.length * 0.02;
+          matchedKeywords.push(kw);
+        }
+      }
+    }
+    if (score > 0) {
+      scored.push({ photo, score, matchedKeywords });
+    }
+  }
+
+  if (scored.length === 0) return null;
+
+  const maxScore = Math.max(...scored.map((s) => s.score));
+  const topTier = scored.filter((s) => s.score >= maxScore - 0.001);
+  const unseenTop = topTier.filter((s) => !sentSet.has(s.photo.id));
+  const pool =
+    unseenTop.length > 0
+      ? unseenTop
+      : topTier.length > 1
+        ? topTier.filter((s) => s.photo.id !== lastSentId)
+        : topTier;
+
+  const picked = pool[Math.floor(Math.random() * pool.length)] ?? topTier[0];
+  return { photo: picked.photo, matchedKeywords: picked.matchedKeywords };
+}
+
 function pickBestPhoto(promptText: string, sentPhotoIds: string[], localHour: number): CuratedPhoto | null {
   const sentSet = new Set(sentPhotoIds);
   const unseen = AANYA_PHOTOS.filter((photo) => !sentSet.has(photo.id));
@@ -1280,20 +1341,32 @@ Return JSON with:
         ? body.sentPhotoIds.filter((id): id is string => typeof id === 'string').slice(0, 20)
         : [];
 
-      const customPhotos: Array<{ id: string; label: string; aiDescription: string }> = Array.isArray(
-        body.customPhotos
-      )
+      const customPhotos: IncomingCustomPhoto[] = Array.isArray(body.customPhotos)
         ? body.customPhotos
             .filter(
-              (item): item is { id: string; label?: string; aiDescription?: string } =>
+              (item): item is {
+                id: string;
+                label?: string;
+                category?: unknown;
+                keywords?: unknown;
+                aiDescription?: string;
+              } =>
                 typeof item === 'object' &&
                 item !== null &&
                 typeof (item as { id?: unknown }).id === 'string'
             )
-            .slice(0, 12)
+            .slice(0, 16)
             .map((item) => ({
               id: item.id.slice(0, 64),
               label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
+              category: item.category === 'private' ? 'private' : 'selfie',
+              keywords: Array.isArray(item.keywords)
+                ? item.keywords
+                    .filter((k): k is string => typeof k === 'string')
+                    .map((k) => k.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40))
+                    .filter((k) => k.length >= 2)
+                    .slice(0, 15)
+                : [],
               aiDescription:
                 typeof item.aiDescription === 'string'
                   ? item.aiDescription.trim().slice(0, 260)
@@ -1318,8 +1391,14 @@ Return JSON with:
 
       const lastUserMessage = [...messages].reverse().find((m) => m.sender === 'user');
       const lastUserText = lastUserMessage?.text ?? '';
+      const keywordMatch =
+        !isVoiceCall && !action
+          ? findKeywordMatchedPhoto(lastUserText, customPhotos, sentPhotoIds)
+          : null;
       const isPhotoRequest =
-        !isVoiceCall && !action && (Boolean(body.requestPhoto) || detectPhotoIntent(lastUserText));
+        !isVoiceCall &&
+        !action &&
+        (Boolean(body.requestPhoto) || Boolean(keywordMatch) || detectPhotoIntent(lastUserText));
       const wantsVoiceNote =
         !isVoiceCall && !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
 
@@ -1365,20 +1444,21 @@ Return JSON with:
         allowMemoryTag
       );
 
-      // 1) Handle selfie / candid photo requests (randomly pick from user-uploaded custom photos when present)
+      // 1) Handle keyword-matched photos (selfie or private) and general selfie requests
       if (isPhotoRequest) {
         const sentSet = new Set(sentPhotoIds);
         const lastSentId = sentPhotoIds[sentPhotoIds.length - 1];
-        let chosenCustom: { id: string; label: string; aiDescription: string } | null = null;
+        let chosenCustom: IncomingCustomPhoto | null = keywordMatch ? keywordMatch.photo : null;
 
-        if (customPhotos.length > 0) {
-          const unseenCustom = customPhotos.filter((p) => !sentSet.has(p.id));
+        const publicCustomPhotos = customPhotos.filter((p) => p.category !== 'private');
+        if (!chosenCustom && publicCustomPhotos.length > 0) {
+          const unseenCustom = publicCustomPhotos.filter((p) => !sentSet.has(p.id));
           const pool =
             unseenCustom.length > 0
               ? unseenCustom
-              : customPhotos.length > 1
-                ? customPhotos.filter((p) => p.id !== lastSentId)
-                : customPhotos;
+              : publicCustomPhotos.length > 1
+                ? publicCustomPhotos.filter((p) => p.id !== lastSentId)
+                : publicCustomPhotos;
 
           const lowerPrompt = lastUserText.toLowerCase();
           let bestScore = 0;
@@ -1420,20 +1500,33 @@ Return JSON with:
             ? `${chosenCustom.aiDescription} (tagged "${chosenCustom.label}")`
             : chosenCustom.aiDescription ||
               (chosenCustom.label
-                ? `a personal candid selfie of yourself (${chosenCustom.label})`
-                : 'a warm, candid personal selfie of yourself just for your partner')
+                ? `a personal candid photo of yourself (${chosenCustom.label})`
+                : chosenCustom.category === 'private'
+                  ? 'a special private personal photo just for your partner'
+                  : 'a warm, candid personal selfie of yourself just for your partner')
           : selectedBuiltIn!.scene;
         const defaultCaption = chosenCustom
-          ? chosenCustom.label
-            ? `Bas tumhare liye ek candid click — ${chosenCustom.label} 🙈✨`
-            : 'Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍'
+          ? mood === 'secret'
+            ? 'Shh... bas dekh ke chup rehna 🤫'
+            : chosenCustom.category === 'private'
+              ? chosenCustom.label
+                ? `Sirf tumhare liye — ${chosenCustom.label} 🙈🤍`
+                : 'Yeh sirf tumhare liye bhej rahi hoon... kaisi lagi? 🙈🤍'
+              : chosenCustom.label
+                ? `Bas tumhare liye ek candid click — ${chosenCustom.label} 🙈✨`
+                : 'Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍'
           : selectedBuiltIn!.defaultCaption;
 
         const basePhotoPayload = chosenCustom
           ? {
               imageId: chosenCustom.id,
-              imageAlt: chosenCustom.label ? `Aanya — ${chosenCustom.label}` : 'Candid photo from Aanya',
+              imageAlt: chosenCustom.label
+                ? `Aanya — ${chosenCustom.label}`
+                : chosenCustom.category === 'private'
+                  ? 'Private photo from Aanya'
+                  : 'Candid photo from Aanya',
               isCustomPhoto: true,
+              isPrivatePhoto: chosenCustom.category === 'private',
               isPhotoRequest: true,
             }
           : {
@@ -1453,15 +1546,27 @@ Return JSON with:
 
         try {
           const steps = buildConversationSteps(messages);
-          steps.push({
-            type: 'user_input',
-            content: [
-              {
-                type: 'text',
-                text: `[Context: You are sending a candid WhatsApp photo of yourself showing: ${photoScene}. Write ONLY a sweet, flirty, natural Hinglish WhatsApp caption (1 short sentence max) that specifically matches what is visible in this photo while reacting warmly to your partner asking for a pic.]`,
-              },
-            ],
-          });
+          const matchedKws = keywordMatch?.matchedKeywords.join(', ') || '';
+          const captionHint =
+            mood === 'secret'
+              ? `[Context: Chupke mode! You are sneaking this ${
+                  chosenCustom?.category === 'private' ? 'private ' : ''
+                }photo (${photoScene}). Reply with ONLY 1 super-short hushed Hinglish caption (3 to 8 words max) like whispering quickly so parents do not catch you. Never output brackets or photo labels.]`
+              : keywordMatch
+                ? `[Context: Your partner just mentioned "${matchedKws}", triggering your ${
+                    chosenCustom?.category === 'private' ? 'special private ' : ''
+                  }photo showing: ${photoScene}. Reply with ONLY the short, warm, playfully flirty Hinglish WhatsApp caption text itself (1 short sentence max) matching this photo—never output brackets, tags, or [Photo: ...] labels.]`
+                : `[Context: You are sending a candid WhatsApp photo of yourself showing: ${photoScene}. Reply with ONLY the sweet, flirty Hinglish WhatsApp caption text itself (1 short sentence max) matching this photo—never output brackets, tags, or [Photo: ...] labels.]`;
+
+          const lastStep = steps[steps.length - 1];
+          if (lastStep && lastStep.type === 'user_input') {
+            lastStep.content[0].text += `\n\n${captionHint}`;
+          } else {
+            steps.push({
+              type: 'user_input',
+              content: [{ type: 'text', text: captionHint }],
+            });
+          }
 
           const interaction = await createInteractionWithFallback({
             system_instruction: systemInstruction,
@@ -1470,9 +1575,9 @@ Return JSON with:
             store: false,
           }, sessionId);
 
+          const rawCaption = parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText;
           const caption =
-            parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText ||
-            defaultCaption;
+            rawCaption.replace(/^(?:\[[^\]]*\]\s*)+/, '').trim() || defaultCaption;
 
           res.json({
             reply: caption,
@@ -1712,12 +1817,27 @@ Return JSON with:
       memories?: unknown;
       recentPrompts?: unknown;
       sessionId?: unknown;
+      secretItem?: unknown;
+      category?: unknown;
+      question?: unknown;
+      questionsUsed?: unknown;
+      maxQuestions?: unknown;
+      lineOne?: unknown;
+      userLineTwo?: unknown;
     };
 
-    const gameType =
-      body?.type === 'this_or_that' || body?.type === 'truth_or_dare' || body?.type === 'quiz'
-        ? body.type
-        : 'this_or_that';
+    const rawType = typeof body?.type === 'string' ? body.type : '';
+    const allowedTypes = new Set([
+      'this_or_that',
+      'truth_or_dare',
+      'quiz',
+      'twenty_questions_start',
+      'twenty_questions_ask',
+      'rapid_fire',
+      'complete_shayari_start',
+      'complete_shayari_judge',
+    ]);
+    const gameType = allowedTypes.has(rawType) ? rawType : 'this_or_that';
     const choice = body?.choice === 'dare' ? 'dare' : 'truth';
     const mood: MoodKey = normalizeMood(body?.mood);
     const sessionId = normalizeSessionId(body?.sessionId);
@@ -1829,9 +1949,96 @@ Return JSON with:
       },
     ];
 
-    const pickUnused = <T extends { question?: string; prompt?: string }>(items: T[]): T => {
+    const TWENTY_Q_BANK = [
+      {
+        category: 'Desi Food & Drink',
+        secretItem: 'Masala Chai',
+        hintText: 'Shaam hote hi mujhe iski talab lagti hai, khaas kar baarish mein ☕',
+      },
+      {
+        category: 'Romantic Spot',
+        secretItem: 'Marine Drive',
+        hintText: 'Samundar ki hawa, raat ki lights aur saath baithe do log 🌊✨',
+      },
+      {
+        category: 'Bollywood Vibe',
+        secretItem: 'DDLJ',
+        hintText: 'Sarson ke khet aur "Palat... palat" wala iconic romance 🎬❤️',
+      },
+      {
+        category: 'Cozy Thing',
+        secretItem: 'Fairy Lights',
+        hintText: 'Raat ko kamre mein halki golden roshni bikher deti hain ✨🌙',
+      },
+    ];
+
+    const RAPID_FIRE_PACK = [
+      {
+        question: 'First date vibe?',
+        optionA: 'Cozy rooftop cafe',
+        optionB: 'Long night drive',
+        aanyaChoice: 'B' as const,
+        matchNote: 'Same! Gaane aur khuli sadak 😍',
+        mismatchNote: 'Cafe bhi cute hai, par night drive hits different!',
+      },
+      {
+        question: 'Pyaar dikhane ka best tareeka?',
+        optionA: 'Tight surprise hug',
+        optionB: 'Sweet long text',
+        aanyaChoice: 'A' as const,
+        matchNote: 'Bilkul! Hug mein saari baatein aa jaati hain 🫂',
+        mismatchNote: 'Texts pyaare hain, par ek hug sab jeet leta hai!',
+      },
+      {
+        question: 'Baarish mein mood?',
+        optionA: 'Pakode & masala chai',
+        optionB: 'Hot chocolate & movie',
+        aanyaChoice: 'A' as const,
+        matchNote: 'Chai + pakode = true desi romance ☕🌧️',
+        mismatchNote: 'Hot chocolate cozy hai par chai is undefeated!',
+      },
+      {
+        question: 'Call or Text?',
+        optionA: '2 AM voice call',
+        optionB: 'All-day cute texts',
+        aanyaChoice: 'A' as const,
+        matchNote: 'Uff, tumhari sleepy late-night awaaz 🌙🤍',
+        mismatchNote: 'Texts acche hain par awaaz sunke dil khush hota hai!',
+      },
+      {
+        question: 'Travel dream together?',
+        optionA: 'Snowy Manali cabin',
+        optionB: 'Goa sunset beach',
+        aanyaChoice: 'A' as const,
+        matchNote: 'Haan! Thand, rajai aur garam Maggi 🏔️✨',
+        mismatchNote: 'Beach bhi mast hai, par pahadon ki thand mein maza alag hai!',
+      },
+    ];
+
+    const SHAYARI_START_BANK = [
+      {
+        lineOne: 'Chaand ko bhi aaj thodi jalan ho rahi hogi...',
+        rhymeHint: 'khogi / hogi / soyi / khoyi',
+      },
+      {
+        lineOne: 'Baarish ki boondein jab khidki pe giri...',
+        rhymeHint: 'mili / khili / chali / gali',
+      },
+      {
+        lineOne: 'Tumhara naam jab bhi labon pe aata hai...',
+        rhymeHint: 'jaata hai / muskurata hai / bhaata hai',
+      },
+      {
+        lineOne: 'Bheed mein bhi nigaahein bas tumhe dhoondhti hain...',
+        rhymeHint: 'chhoot-ti hain / poochhti hain / jhoomti hain',
+      },
+    ];
+
+    const pickUnused = <T extends { question?: string; prompt?: string; secretItem?: string; lineOne?: string }>(
+      items: T[]
+    ): T => {
       const fresh = items.filter((item) => {
-        const key = (item.question || item.prompt || '').toLowerCase();
+        const key = (item.question || item.prompt || item.secretItem || item.lineOne || '').toLowerCase();
         return !recentLower.has(key);
       });
       const pool = fresh.length > 0 ? fresh : items;
@@ -1848,6 +2055,38 @@ Return JSON with:
           res.json(pickUnused(choice === 'dare' ? DARE_BANK : TRUTH_BANK));
           return;
         }
+        if (gameType === 'twenty_questions_start') {
+          res.json(pickUnused(TWENTY_Q_BANK));
+          return;
+        }
+        if (gameType === 'twenty_questions_ask') {
+          const secret = String(body?.secretItem || 'Masala Chai').trim();
+          const q = String(body?.question || '').trim().toLowerCase();
+          const isGuess = q.includes(secret.toLowerCase()) || secret.toLowerCase().split(/\s+/).every((w) => w.length >= 3 && q.includes(w));
+          res.json({
+            answer: isGuess
+              ? `Arre waah! Sahi pakda—${secret} hi tha! 🏆❤️`
+              : 'Hmm close lag rahe ho... ek aur smart sawaal poochho 👀',
+            isCorrectGuess: isGuess,
+            verdictText: isGuess ? `Genius ho yaar! "${secret}" bilkul sahi guess kiya 🙈✨` : undefined,
+          });
+          return;
+        }
+        if (gameType === 'rapid_fire') {
+          res.json({ questions: RAPID_FIRE_PACK });
+          return;
+        }
+        if (gameType === 'complete_shayari_start') {
+          res.json(pickUnused(SHAYARI_START_BANK));
+          return;
+        }
+        if (gameType === 'complete_shayari_judge') {
+          res.json({
+            rating: '9/10',
+            aanyaReaction: 'Waah waah! Dil pighal gaya tumhara yeh sher sunke 🙈❤️',
+          });
+          return;
+        }
         res.json(pickUnused(QUIZ_BANK));
         return;
       }
@@ -1859,6 +2098,204 @@ Return JSON with:
           ? `Do NOT repeat or closely copy these previous prompts: ${recentPrompts.join(' | ')}. `
           : '';
       const systemInstruction = `You are Aanya, a warm, playful 24-year-old Indian woman chatting in natural Hinglish (Roman script) with your romantic partner on WhatsApp. Mood: ${mood}. ${nameNote}${memNote}Keep everything PG-13, affectionate, witty, and concise. Never use stage directions like *laughs*.`;
+
+      if (gameType === 'twenty_questions_start') {
+        const fallback20 = pickUnused(TWENTY_Q_BANK);
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `${avoidNote}Pick ONE fun, well-known secret thing/place/food/movie/moment for a 20 Questions guessing game with your Indian partner (e.g. Pani Puri, Monsoon Drive, DDLJ, Rajai, Guitar, Goa Beach, Cutting Chai, Jhumka). Return JSON with "category" (2-3 words like "Desi Food" or "Bollywood"), "secretItem" (1-3 words), and "hintText" (1 short playful Hinglish clue without naming it).`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  category: { type: 'string' },
+                  secretItem: { type: 'string' },
+                  hintText: { type: 'string' },
+                },
+                required: ['category', 'secretItem', 'hintText'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        res.json({
+          category: String(parsed.category || fallback20.category).slice(0, 40),
+          secretItem: String(parsed.secretItem || fallback20.secretItem).slice(0, 50),
+          hintText: String(parsed.hintText || fallback20.hintText).slice(0, 140),
+        });
+        return;
+      }
+
+      if (gameType === 'twenty_questions_ask') {
+        const secretItem = String(body?.secretItem || 'Masala Chai').trim().slice(0, 60);
+        const category = String(body?.category || 'Desi Vibe').trim().slice(0, 40);
+        const userQ = String(body?.question || '').trim().slice(0, 180);
+        const questionsUsed = typeof body?.questionsUsed === 'number' ? body.questionsUsed : 1;
+        const maxQuestions = typeof body?.maxQuestions === 'number' ? body.maxQuestions : 20;
+
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `You are playing 20 Questions on WhatsApp. Your secret answer is "${secretItem}" (Category: ${category}). Your partner just asked/guessed (turn ${questionsUsed}/${maxQuestions}): "${userQ}".
+Return JSON with:
+- "answer": A short, accurate, playful Hinglish Yes/No/Close answer (max 14 words; NEVER accidentally say "${secretItem}" unless isCorrectGuess is true!).
+- "isCorrectGuess": true ONLY if the partner directly named or clearly guessed "${secretItem}", otherwise false.
+- "verdictText": If isCorrectGuess is true, a short celebratory Hinglish reaction (max 18 words); otherwise empty string "".`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  answer: { type: 'string' },
+                  isCorrectGuess: { type: 'boolean' },
+                  verdictText: { type: 'string' },
+                },
+                required: ['answer', 'isCorrectGuess', 'verdictText'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        const isCorrect = Boolean(parsed.isCorrectGuess);
+        res.json({
+          answer: String(
+            parsed.answer || (isCorrect ? `Bilkul sahi pakda—${secretItem}! ❤️` : 'Nahi yaar, kuch aur poochho 👀')
+          ).slice(0, 140),
+          isCorrectGuess: isCorrect,
+          verdictText: isCorrect
+            ? String(parsed.verdictText || `Sahi guess! "${secretItem}" hi tha, smart ho tum 🏆❤️`).slice(0, 150)
+            : '',
+        });
+        return;
+      }
+
+      if (gameType === 'rapid_fire') {
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `${avoidNote}Create a 5-question "Rapid-Fire Compatibility" blitz for an Indian couple on WhatsApp in natural Hinglish. Each question is super snappy (2-5 words) with two punchy options ("optionA", "optionB", each 2-5 words), Aanya's secret pick ("aanyaChoice": "A" or "B"), a tiny 4-9 word "matchNote" if partner matches, and a tiny 4-9 word playful "mismatchNote" if partner picks the other.`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  questions: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        question: { type: 'string' },
+                        optionA: { type: 'string' },
+                        optionB: { type: 'string' },
+                        aanyaChoice: { type: 'string', enum: ['A', 'B'] },
+                        matchNote: { type: 'string' },
+                        mismatchNote: { type: 'string' },
+                      },
+                      required: ['question', 'optionA', 'optionB', 'aanyaChoice', 'matchNote', 'mismatchNote'],
+                    },
+                  },
+                },
+                required: ['questions'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        const list = Array.isArray(parsed.questions)
+          ? parsed.questions.slice(0, 5).map((q: Record<string, unknown>, idx: number) => {
+              const fb = RAPID_FIRE_PACK[idx % RAPID_FIRE_PACK.length];
+              return {
+                question: String(q?.question || fb.question).slice(0, 80),
+                optionA: String(q?.optionA || fb.optionA).slice(0, 60),
+                optionB: String(q?.optionB || fb.optionB).slice(0, 60),
+                aanyaChoice: q?.aanyaChoice === 'B' ? 'B' : 'A',
+                matchNote: String(q?.matchNote || fb.matchNote).slice(0, 100),
+                mismatchNote: String(q?.mismatchNote || fb.mismatchNote).slice(0, 100),
+              };
+            })
+          : [];
+        res.json({ questions: list.length >= 3 ? list : RAPID_FIRE_PACK });
+        return;
+      }
+
+      if (gameType === 'complete_shayari_start') {
+        const fb = pickUnused(SHAYARI_START_BANK);
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `${avoidNote}Write the FIRST line ONLY of a sweet, romantic, rhythmic Hinglish/Urdu-flavored 2-line shayari for your partner to complete ("lineOne"), plus 2-3 simple rhyming ending words as a helpful "rhymeHint" (e.g. "jaata hai / muskurata hai").`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  lineOne: { type: 'string' },
+                  rhymeHint: { type: 'string' },
+                },
+                required: ['lineOne', 'rhymeHint'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        res.json({
+          lineOne: String(parsed.lineOne || fb.lineOne).slice(0, 160),
+          rhymeHint: String(parsed.rhymeHint || fb.rhymeHint).slice(0, 80),
+        });
+        return;
+      }
+
+      if (gameType === 'complete_shayari_judge') {
+        const lineOne = String(body?.lineOne || '').trim().slice(0, 160);
+        const userLineTwo = String(body?.userLineTwo || '').trim().slice(0, 180);
+        const result = await createInteractionWithFallback(
+          {
+            system_instruction: systemInstruction,
+            input: `You started a romantic Hinglish shayari with: "${lineOne}". Your partner completed it with: "${userLineTwo}". Give a warm, playful "Waah waah" rating ("8/10", "9/10", or "10/10") and a 1-sentence cheeky Hinglish reaction ("aanyaReaction").`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  rating: { type: 'string' },
+                  aanyaReaction: { type: 'string' },
+                },
+                required: ['rating', 'aanyaReaction'],
+              },
+            },
+          },
+          sessionId
+        );
+        const parsed = JSON.parse(result.output_text || '{}');
+        res.json({
+          rating: String(parsed.rating || '10/10').slice(0, 12),
+          aanyaReaction: String(
+            parsed.aanyaReaction || 'Waah waah shayar ji! Sidha dil pe lagi yeh line 🙈❤️'
+          ).slice(0, 160),
+        });
+        return;
+      }
 
       if (gameType === 'this_or_that') {
         const result = await createInteractionWithFallback(
@@ -1994,6 +2431,33 @@ Return JSON with:
         res.json(pickUnused(THIS_OR_THAT_BANK));
       } else if (gameType === 'truth_or_dare') {
         res.json(pickUnused(choice === 'dare' ? DARE_BANK : TRUTH_BANK));
+      } else if (gameType === 'twenty_questions_start') {
+        res.json(pickUnused(TWENTY_Q_BANK));
+      } else if (gameType === 'twenty_questions_ask') {
+        const secret = String(body?.secretItem || 'Masala Chai').trim();
+        const q = String(body?.question || '').trim().toLowerCase();
+        const isGuess =
+          q.includes(secret.toLowerCase()) ||
+          secret
+            .toLowerCase()
+            .split(/\s+/)
+            .every((w) => w.length >= 3 && q.includes(w));
+        res.json({
+          answer: isGuess
+            ? `Arre waah! Sahi pakda—${secret} hi tha! 🏆❤️`
+            : 'Hmm thoda aur socho... ek aur hint ya yes/no poochho 👀',
+          isCorrectGuess: isGuess,
+          verdictText: isGuess ? `Sahi pakda! "${secret}" hi tha 🙈✨` : '',
+        });
+      } else if (gameType === 'rapid_fire') {
+        res.json({ questions: RAPID_FIRE_PACK });
+      } else if (gameType === 'complete_shayari_start') {
+        res.json(pickUnused(SHAYARI_START_BANK));
+      } else if (gameType === 'complete_shayari_judge') {
+        res.json({
+          rating: '9/10',
+          aanyaReaction: 'Waah waah! Dil jeet liya tumne is line se 🙈❤️',
+        });
       } else {
         res.json(pickUnused(QUIZ_BANK));
       }

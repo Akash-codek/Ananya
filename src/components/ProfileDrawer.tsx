@@ -1,8 +1,30 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Camera, ImagePlus, Moon, Plus, RotateCcw, Sun, Trash2, UserCheck, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  ImagePlus,
+  Lock,
+  Moon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Sun,
+  Trash2,
+  Trophy,
+  UserCheck,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { AANYA_PROFILE, CHAT_MOOD_OPTIONS } from '../constants';
-import type { AanyaMood, ChatMessage, CustomAanyaPhoto } from '../types';
-import { MAX_CUSTOM_PHOTOS, analyzeCustomPhoto, compressImageFile } from '../utils/customPhotos';
+import type { AanyaMood, ChatMessage, CoupleScoreboard, CustomAanyaPhoto, CustomPhotoCategory } from '../types';
+import {
+  MAX_CUSTOM_PHOTOS,
+  analyzeCustomPhoto,
+  compressImageFile,
+  formatKeywordsInput,
+  parseKeywordsInput,
+} from '../utils/customPhotos';
 import { Avatar } from './Avatar';
 
 interface ProfileDrawerProps {
@@ -13,6 +35,7 @@ interface ProfileDrawerProps {
   onUpdateAvatar: (dataUrl: string | null) => boolean;
   customPhotos: CustomAanyaPhoto[];
   onAddCustomPhotos: (photos: CustomAanyaPhoto[]) => boolean;
+  onUpdateCustomPhoto: (id: string, patch: Partial<CustomAanyaPhoto>) => boolean;
   onRemoveCustomPhoto: (id: string) => void;
   statusCount: number;
   photoNotice?: string | null;
@@ -31,6 +54,8 @@ interface ProfileDrawerProps {
   onOpenStatus: () => void;
   sharedPhotos: ChatMessage[];
   onOpenPhoto: (message: ChatMessage) => void;
+  scoreboard: CoupleScoreboard;
+  onResetScoreboard: () => void;
   onClearChat: () => void;
 }
 
@@ -42,6 +67,7 @@ export function ProfileDrawer({
   onUpdateAvatar,
   customPhotos,
   onAddCustomPhotos,
+  onUpdateCustomPhoto,
   onRemoveCustomPhoto,
   statusCount,
   photoNotice,
@@ -60,11 +86,19 @@ export function ProfileDrawer({
   onOpenStatus,
   sharedPhotos,
   onOpenPhoto,
+  scoreboard,
+  onResetScoreboard,
   onClearChat,
 }: ProfileDrawerProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [newMemoryDraft, setNewMemoryDraft] = useState('');
+  const [uploadCategory, setUploadCategory] = useState<CustomPhotoCategory>('selfie');
+  const [photoKeywordsDraft, setPhotoKeywordsDraft] = useState('');
   const [photoLabelDraft, setPhotoLabelDraft] = useState('');
+  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [editCategory, setEditCategory] = useState<CustomPhotoCategory>('selfie');
+  const [editKeywordsDraft, setEditKeywordsDraft] = useState('');
+  const [editLabelDraft, setEditLabelDraft] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -74,7 +108,9 @@ export function ProfileDrawer({
     if (!open) {
       setConfirmClear(false);
       setNewMemoryDraft('');
+      setPhotoKeywordsDraft('');
       setPhotoLabelDraft('');
+      setEditingPhotoId(null);
       setUploadError(null);
       setIsProcessingImage(false);
       return;
@@ -124,17 +160,20 @@ export function ProfileDrawer({
     try {
       const selectedFiles = files.slice(0, remainingSlots);
       const cleanedLabel = photoLabelDraft.trim().slice(0, 80);
+      const parsedKeywords = parseKeywordsInput(photoKeywordsDraft);
 
       const newPhotos = await Promise.all(
         selectedFiles.map(async (file, idx) => {
-          const dataUrl = await compressImageFile(file, 720, 0.80);
+          const dataUrl = await compressImageFile(file, 700, 0.78);
           const analysis = await analyzeCustomPhoto(dataUrl, cleanedLabel, mood, userName);
           return {
             id: `custom-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
             dataUrl,
             label: cleanedLabel,
+            category: uploadCategory,
+            keywords: parsedKeywords.length > 0 ? parsedKeywords : undefined,
             aiDescription: analysis.aiDescription,
-            statusCaption: analysis.statusCaption,
+            statusCaption: uploadCategory === 'private' ? undefined : analysis.statusCaption,
             addedAt: Date.now(),
           } satisfies CustomAanyaPhoto;
         })
@@ -143,7 +182,14 @@ export function ProfileDrawer({
       const saved = onAddCustomPhotos(newPhotos);
       if (saved) {
         setPhotoLabelDraft('');
-        if (files.length > remainingSlots) {
+        setPhotoKeywordsDraft('');
+        if (uploadCategory === 'private' && parsedKeywords.length === 0 && newPhotos[0]) {
+          setEditingPhotoId(newPhotos[0].id);
+          setEditCategory('private');
+          setEditKeywordsDraft('');
+          setEditLabelDraft(newPhotos[0].label);
+          setUploadError('Add at least one trigger keyword below so this private pic sends on match.');
+        } else if (files.length > remainingSlots) {
           setUploadError(`Added ${newPhotos.length} photo(s) (max ${MAX_CUSTOM_PHOTOS} reached).`);
         }
       } else {
@@ -154,6 +200,30 @@ export function ProfileDrawer({
     } finally {
       setIsProcessingImage(false);
     }
+  };
+
+  const openPhotoEditor = (photo: CustomAanyaPhoto) => {
+    setUploadError(null);
+    setEditingPhotoId(photo.id);
+    setEditCategory(photo.category === 'private' ? 'private' : 'selfie');
+    setEditKeywordsDraft(formatKeywordsInput(photo.keywords));
+    setEditLabelDraft(photo.label);
+  };
+
+  const handleSavePhotoEdit = () => {
+    if (!editingPhotoId) return;
+    const parsedKeywords = parseKeywordsInput(editKeywordsDraft);
+    const saved = onUpdateCustomPhoto(editingPhotoId, {
+      category: editCategory,
+      keywords: parsedKeywords.length > 0 ? parsedKeywords : undefined,
+      label: editLabelDraft.trim().slice(0, 80),
+    });
+    if (!saved) {
+      setUploadError('Could not save photo settings—browser storage may be full.');
+      return;
+    }
+    setUploadError(null);
+    setEditingPhotoId(null);
   };
 
   const activeError = uploadError || photoNotice;
@@ -271,6 +341,51 @@ export function ProfileDrawer({
             />
           </div>
 
+          {/* Couple Scoreboard */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[#008069] dark:text-[#00a884] flex items-center gap-1.5">
+                <Trophy className="w-3.5 h-3.5" />
+                <span>Couple scoreboard</span>
+              </p>
+              {scoreboard.gamesPlayed > 0 && (
+                <button
+                  type="button"
+                  onClick={onResetScoreboard}
+                  className="text-[11px] text-[#667781] dark:text-[#8696a0] hover:text-[#d92d20] dark:hover:text-[#f97066] cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+              <div className="px-2 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b]">
+                <p className="text-sm font-semibold tabular-nums text-[#111b21] dark:text-[#e9edef]">
+                  {scoreboard.youWins} : {scoreboard.aanyaWins}
+                </p>
+                <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] mt-0.5">
+                  You vs Aanya
+                </p>
+              </div>
+              <div className="px-2 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b]">
+                <p className="text-sm font-semibold tabular-nums text-[#008069] dark:text-[#00a884]">
+                  {scoreboard.lovePoints}
+                </p>
+                <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] mt-0.5">
+                  Bond pts
+                </p>
+              </div>
+              <div className="px-2 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b]">
+                <p className="text-sm font-semibold tabular-nums text-[#111b21] dark:text-[#e9edef]">
+                  {scoreboard.bestStreak}
+                </p>
+                <p className="text-[10.5px] text-[#667781] dark:text-[#8696a0] mt-0.5">
+                  Best streak
+                </p>
+              </div>
+            </div>
+          </div>
+
           {/* Saved Key Details / Memory */}
           <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
             <div className="flex items-center justify-between">
@@ -382,7 +497,7 @@ export function ProfileDrawer({
             </p>
           </div>
 
-          {/* Custom Selfie Photos */}
+          {/* Custom Selfies & Private Keyword Pics */}
           <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
             <input
               ref={photoInputRef}
@@ -394,15 +509,43 @@ export function ProfileDrawer({
             />
             <div className="flex items-center justify-between">
               <p className="text-xs font-medium text-[#008069] dark:text-[#00a884]">
-                Aanya&apos;s selfie photos
+                Photos &amp; private keyword pics
               </p>
               <span className="text-xs tabular-nums text-[#667781] dark:text-[#8696a0]">
                 {customPhotos.length}/{MAX_CUSTOM_PHOTOS}
               </span>
             </div>
             <p className="mt-1.5 text-xs text-[#667781] dark:text-[#8696a0] leading-relaxed">
-              Upload one or more photos. Aanya sends a random pic with a matching caption when you ask in chat, and uses them for her Status updates too.
+              Add selfies (used for random pics &amp; Status) or private pics that stay hidden until a chat message matches your keywords.
             </p>
+
+            {/* Selfie vs Private mode switch */}
+            <div className="mt-3 grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#f0f2f5] dark:bg-[#1a252b]">
+              <button
+                type="button"
+                onClick={() => setUploadCategory('selfie')}
+                className={`h-8 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  uploadCategory === 'selfie'
+                    ? 'bg-white dark:bg-[#2a3942] text-[#008069] dark:text-[#00a884] shadow-xs'
+                    : 'text-[#54656f] dark:text-[#aebac1]'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Selfie</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadCategory('private')}
+                className={`h-8 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  uploadCategory === 'private'
+                    ? 'bg-white dark:bg-[#2a3942] text-[#008069] dark:text-[#00a884] shadow-xs'
+                    : 'text-[#54656f] dark:text-[#aebac1]'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Private (keyword)</span>
+              </button>
+            </div>
 
             {activeError && (
               <div className="mt-2.5 px-3 py-2 rounded-lg bg-[#fff5f5] dark:bg-[#2b1f22] border border-[#f5c7c0] dark:border-[#593237] text-xs text-[#b42318] dark:text-[#ffd6d6]">
@@ -410,84 +553,199 @@ export function ProfileDrawer({
               </div>
             )}
 
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-2.5 space-y-2">
               <input
                 type="text"
-                maxLength={80}
-                value={photoLabelDraft}
-                onChange={(e) => setPhotoLabelDraft(e.target.value)}
-                placeholder="Optional tag (e.g. Coffee date)"
-                aria-label="Optional photo scene or vibe tag"
-                className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+                maxLength={160}
+                value={photoKeywordsDraft}
+                onChange={(e) => setPhotoKeywordsDraft(e.target.value)}
+                placeholder={
+                  uploadCategory === 'private'
+                    ? 'Trigger keywords (e.g. saree, red dress, dinner)'
+                    : 'Optional keywords (e.g. coffee, balcony, saree)'
+                }
+                aria-label="Trigger keywords separated by commas"
+                className="w-full h-9 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
               />
-              <button
-                type="button"
-                disabled={isProcessingImage || customPhotos.length >= MAX_CUSTOM_PHOTOS}
-                onClick={() => photoInputRef.current?.click()}
-                className="h-9 px-3 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1.5 hover:bg-[#008f72] disabled:opacity-45 transition-colors cursor-pointer disabled:cursor-default shrink-0"
-              >
-                <ImagePlus className="w-3.5 h-3.5" />
-                <span>{isProcessingImage ? 'Reading...' : 'Add photos'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={photoLabelDraft}
+                  onChange={(e) => setPhotoLabelDraft(e.target.value)}
+                  placeholder="Optional caption hint or tag"
+                  aria-label="Optional photo scene or caption hint"
+                  className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+                />
+                <button
+                  type="button"
+                  disabled={isProcessingImage || customPhotos.length >= MAX_CUSTOM_PHOTOS}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1.5 hover:bg-[#008f72] disabled:opacity-45 transition-colors cursor-pointer disabled:cursor-default shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{isProcessingImage ? 'Reading...' : 'Add pics'}</span>
+                </button>
+              </div>
             </div>
 
             {customPhotos.length > 0 && (
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {customPhotos.map((photo) => {
-                  const isCurrentAvatar = avatarUrl === photo.dataUrl;
+                  const isPrivate = photo.category === 'private';
+                  const isCurrentAvatar = !isPrivate && avatarUrl === photo.dataUrl;
+                  const isEditing = editingPhotoId === photo.id;
+                  const keywordText = formatKeywordsInput(photo.keywords);
                   return (
                     <div
                       key={photo.id}
-                      className="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] group"
+                      className={`relative aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] group ${
+                        isEditing ? 'ring-2 ring-[#00a884]' : ''
+                      }`}
                     >
                       <img
                         src={photo.dataUrl}
-                        alt={photo.label || 'Uploaded photo for Aanya'}
+                        alt={photo.label || (isPrivate ? 'Private photo' : 'Selfie photo')}
                         className="w-full h-full object-cover"
                       />
+                      {isPrivate && (
+                        <span
+                          title="Private photo — only sent when a keyword matches"
+                          className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-medium text-white flex items-center gap-0.5 backdrop-blur-sm"
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Private</span>
+                        </span>
+                      )}
                       <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => {
-                            setUploadError(null);
-                            const saved = onUpdateAvatar(photo.dataUrl);
-                            if (!saved) {
-                              setUploadError('Browser storage is full—try deleting an older photo first.');
-                            }
-                          }}
-                          aria-label="Use as profile pic"
-                          title={isCurrentAvatar ? 'Current profile pic' : 'Use as profile pic'}
-                          className={`w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer ${
-                            isCurrentAvatar
+                          onClick={() => openPhotoEditor(photo)}
+                          aria-label="Edit keywords and privacy"
+                          title="Edit keywords & privacy"
+                          className={`w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer ${
+                            isEditing
                               ? 'bg-[#00a884] text-white'
                               : 'bg-black/60 text-white hover:bg-[#00a884]'
                           }`}
                         >
-                          <UserCheck className="w-3.5 h-3.5" />
+                          <Pencil className="w-3 h-3" />
                         </button>
+                        {!isPrivate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUploadError(null);
+                              const saved = onUpdateAvatar(photo.dataUrl);
+                              if (!saved) {
+                                setUploadError('Browser storage is full—try deleting an older photo first.');
+                              }
+                            }}
+                            aria-label="Use as profile pic"
+                            title={isCurrentAvatar ? 'Current profile pic' : 'Use as profile pic'}
+                            className={`w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer ${
+                              isCurrentAvatar
+                                ? 'bg-[#00a884] text-white'
+                                : 'bg-black/60 text-white hover:bg-[#00a884]'
+                            }`}
+                          >
+                            <UserCheck className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
                             setUploadError(null);
+                            if (editingPhotoId === photo.id) setEditingPhotoId(null);
                             onRemoveCustomPhoto(photo.id);
                           }}
                           aria-label="Remove uploaded photo"
                           title="Remove photo"
-                          className="w-7 h-7 rounded-full bg-black/60 hover:bg-[#d92d20] text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
+                          className="w-6 h-6 rounded-full bg-black/60 hover:bg-[#d92d20] text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3 h-3" />
                         </button>
                       </div>
-                      {photo.label && (
-                        <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/80 via-black/45 to-transparent">
-                          <p className="text-[10.5px] leading-tight text-white truncate">
-                            {photo.label}
+                      {(keywordText || photo.label) && (
+                        <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/85 via-black/50 to-transparent">
+                          <p className="text-[10px] leading-tight text-white truncate">
+                            {keywordText ? `# ${keywordText}` : photo.label}
                           </p>
                         </div>
                       )}
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Inline editor for selected photo's keywords, privacy, and label */}
+            {editingPhotoId && (
+              <div className="mt-3 p-3 rounded-xl bg-[#f6f7f8] dark:bg-[#1a252b] border border-[#e2e6ea] dark:border-[#2a3942] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#111b21] dark:text-[#e9edef]">
+                    Edit photo trigger
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditCategory('selfie')}
+                      className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                        editCategory === 'selfie'
+                          ? 'bg-[#00a884] text-white'
+                          : 'bg-white dark:bg-[#2a3942] text-[#54656f] dark:text-[#aebac1]'
+                      }`}
+                    >
+                      Selfie
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditCategory('private')}
+                      className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                        editCategory === 'private'
+                          ? 'bg-[#00a884] text-white'
+                          : 'bg-white dark:bg-[#2a3942] text-[#54656f] dark:text-[#aebac1]'
+                      }`}
+                    >
+                      Private
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={editKeywordsDraft}
+                  onChange={(e) => setEditKeywordsDraft(e.target.value)}
+                  placeholder="Keywords (comma-separated, e.g. saree, dinner)"
+                  aria-label="Edit photo keywords"
+                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-[#202c33] text-[12.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+                />
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={editLabelDraft}
+                  onChange={(e) => setEditLabelDraft(e.target.value)}
+                  placeholder="Optional caption hint or tag"
+                  aria-label="Edit photo caption hint"
+                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-[#202c33] text-[12.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPhotoId(null)}
+                    className="h-8 px-3 rounded-lg bg-white dark:bg-[#2a3942] text-xs font-medium text-[#54656f] dark:text-[#aebac1] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSavePhotoEdit}
+                    className="h-8 px-3 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1 hover:bg-[#008f72] cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

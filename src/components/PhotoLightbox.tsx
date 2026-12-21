@@ -53,9 +53,16 @@ export function PhotoLightbox({
             sizeClass="w-10 h-10"
           />
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-white truncate">
-              {AANYA_PROFILE.name}
-            </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <p className="text-sm font-semibold text-white truncate">
+                {AANYA_PROFILE.name}
+              </p>
+              {message.isViewOnce && (
+                <span className="px-1.5 py-0.5 rounded bg-[#00a884]/25 border border-[#00a884]/50 text-[10.5px] font-medium text-[#7ef2d4] shrink-0">
+                  ① View once
+                </span>
+              )}
+            </div>
             <p className="text-xs text-white/65 tabular-nums truncate">
               {formattedTime}
             </p>
@@ -84,14 +91,21 @@ export function PhotoLightbox({
       </div>
 
       {/* Caption footer */}
-      {message.text && (
+      {(message.text || message.isViewOnce) && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="px-6 pb-6 pt-2 text-center"
+          className="px-6 pb-6 pt-2 text-center space-y-1.5"
         >
-          <p className="max-w-xl mx-auto text-sm sm:text-[15px] leading-relaxed text-white/90">
-            {message.text}
-          </p>
+          {message.text && (
+            <p className="max-w-xl mx-auto text-sm sm:text-[15px] leading-relaxed text-white/90">
+              {message.text}
+            </p>
+          )}
+          {message.isViewOnce && (
+            <p className="text-[11.5px] text-white/55">
+              Private view-once photo · Disappears after you close it
+            </p>
+          )}
         </div>
       )}
     </div>

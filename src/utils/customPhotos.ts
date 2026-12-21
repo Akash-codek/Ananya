@@ -1,7 +1,25 @@
 import { STORAGE_KEYS } from '../constants';
-import type { AanyaMood, CustomAanyaPhoto } from '../types';
+import type { AanyaMood, CustomAanyaPhoto, CustomPhotoCategory } from '../types';
 
-export const MAX_CUSTOM_PHOTOS = 10;
+export const MAX_CUSTOM_PHOTOS = 15;
+
+export function parseKeywordsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;\n]+/)) {
+    const cleaned = part.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
+    if (cleaned.length >= 2 && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+      if (out.length >= 15) break;
+    }
+  }
+  return out;
+}
+
+export function formatKeywordsInput(keywords?: string[]): string {
+  return Array.isArray(keywords) && keywords.length > 0 ? keywords.join(', ') : '';
+}
 
 export function loadCustomAvatar(): string | null {
   try {
@@ -44,16 +62,34 @@ export function loadCustomPhotos(): CustomAanyaPhoto[] {
           (item as CustomAanyaPhoto).dataUrl.startsWith('data:image/')
       )
       .slice(0, MAX_CUSTOM_PHOTOS)
-      .map((item) => ({
-        id: item.id.slice(0, 64),
-        dataUrl: item.dataUrl,
-        label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
-        aiDescription:
-          typeof item.aiDescription === 'string' ? item.aiDescription.trim().slice(0, 260) : undefined,
-        statusCaption:
-          typeof item.statusCaption === 'string' ? item.statusCaption.trim().slice(0, 180) : undefined,
-        addedAt: typeof item.addedAt === 'number' && Number.isFinite(item.addedAt) ? item.addedAt : undefined,
-      }));
+      .map((item) => {
+        const category: CustomPhotoCategory =
+          item.category === 'private' ? 'private' : 'selfie';
+        const keywords = Array.isArray(item.keywords)
+          ? parseKeywordsInput(
+              item.keywords.filter((k): k is string => typeof k === 'string').join(', ')
+            )
+          : [];
+        return {
+          id: item.id.slice(0, 64),
+          dataUrl: item.dataUrl,
+          label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '',
+          category,
+          keywords: keywords.length > 0 ? keywords : undefined,
+          aiDescription:
+            typeof item.aiDescription === 'string'
+              ? item.aiDescription.trim().slice(0, 260)
+              : undefined,
+          statusCaption:
+            typeof item.statusCaption === 'string'
+              ? item.statusCaption.trim().slice(0, 180)
+              : undefined,
+          addedAt:
+            typeof item.addedAt === 'number' && Number.isFinite(item.addedAt)
+              ? item.addedAt
+              : undefined,
+        };
+      });
   } catch {
     return [];
   }

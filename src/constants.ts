@@ -18,6 +18,7 @@ export const STORAGE_KEYS = {
   memories: 'aanya_memories_v1',
   customAvatar: 'aanya_custom_avatar_v1',
   customPhotos: 'aanya_custom_photos_v1',
+  coupleScoreboard: 'aanya_couple_scoreboard_v1',
 };
 
 export function getIndianGreeting(userName?: string): ChatMessage {
@@ -116,6 +117,24 @@ export const COUPLE_GAMES: Array<{
     label: 'Know Me Quiz',
     sublabel: 'Test your bond',
     emoji: '☕',
+  },
+  {
+    id: 'twenty_questions',
+    label: '20 Questions',
+    sublabel: 'Guess my secret',
+    emoji: '🔮',
+  },
+  {
+    id: 'rapid_fire',
+    label: 'Rapid-Fire',
+    sublabel: 'Compatibility blitz',
+    emoji: '⚡',
+  },
+  {
+    id: 'complete_shayari',
+    label: 'Shayari Match',
+    sublabel: 'Complete the sher',
+    emoji: '🪶',
   },
 ];
 

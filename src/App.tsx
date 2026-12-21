@@ -25,6 +25,7 @@ import {
   Smile,
   Sun,
   Trash2,
+  Trophy,
   Volume2,
   VolumeX,
   X,
@@ -46,6 +47,7 @@ import type {
   ChatGameState,
   ChatMessage,
   CoupleGameKind,
+  CoupleScoreboard,
   CustomAanyaPhoto,
   PresenceStatus,
   ReplyQuote,
@@ -87,12 +89,20 @@ import {
   saveCustomPhotos,
 } from './utils/customPhotos';
 import {
+  DEFAULT_COUPLE_SCOREBOARD,
   evaluateTicTacToe,
   fetchQuizRound,
+  fetchRapidFireRound,
+  fetchShayariJudge,
+  fetchShayariStart,
   fetchThisOrThatRound,
   fetchTruthOrDarePrompt,
+  fetchTwentyQuestionsAnswer,
+  fetchTwentyQuestionsStart,
+  loadCoupleScoreboard,
   pickAanyaTicTacToeMove,
   pickVerdict,
+  saveCoupleScoreboard,
 } from './utils/coupleGames';
 
 function formatStatusTime(timestamp?: number): string {
@@ -130,10 +140,18 @@ function loadInitialMessages(): ChatMessage[] {
             return { ...m, game: { ...m.game, isLoading: false } };
           }
           if (
-            (m.game.kind === 'this_or_that' || m.game.kind === 'quiz') &&
+            (m.game.kind === 'this_or_that' ||
+              m.game.kind === 'quiz' ||
+              m.game.kind === 'rapid_fire') &&
             m.game.isLoadingNext
           ) {
             return { ...m, game: { ...m.game, isLoadingNext: false } };
+          }
+          if (
+            (m.game.kind === 'twenty_questions' || m.game.kind === 'complete_shayari') &&
+            (m.game.isLoading || m.game.isLoadingNext)
+          ) {
+            return { ...m, game: { ...m.game, isLoading: false, isLoadingNext: false } };
           }
           return m;
         });
@@ -268,6 +286,7 @@ export default function App() {
   const [statusSeen, setStatusSeen] = useState<boolean>(loadStatusSeen);
   const [customAvatar, setCustomAvatar] = useState<string | null>(loadCustomAvatar);
   const [customPhotos, setCustomPhotos] = useState<CustomAanyaPhoto[]>(loadCustomPhotos);
+  const [scoreboard, setScoreboard] = useState<CoupleScoreboard>(loadCoupleScoreboard);
   const [photoNotice, setPhotoNotice] = useState<string | null>(null);
 
   const activeAvatarUrl = customAvatar || AANYA_PROFILE.avatarUrl;
@@ -378,6 +397,10 @@ export default function App() {
     }
   }, [memories]);
 
+  useEffect(() => {
+    saveCoupleScoreboard(scoreboard);
+  }, [scoreboard]);
+
   // Cleanup speech synthesis & voice recorder on unmount
   useEffect(() => {
     return () => {
@@ -439,7 +462,7 @@ export default function App() {
   }, [inputValue]);
 
   const sharedPhotos = useMemo(
-    () => messages.filter((m) => m.sender === 'aanya' && Boolean(m.imageUrl)),
+    () => messages.filter((m) => m.sender === 'aanya' && Boolean(m.imageUrl) && !m.isViewOnce),
     [messages]
   );
 
@@ -448,8 +471,9 @@ export default function App() {
     MOOD_OPTIONS.find((m) => m.id === mood) ?? MOOD_OPTIONS[0];
 
   const statusSlides = useMemo<StatusSlide[]>(() => {
-    if (customPhotos.length === 0) return AANYA_STATUS_SLIDES;
-    return customPhotos.map((photo) => ({
+    const publicPhotos = customPhotos.filter((p) => p.category !== 'private');
+    if (publicPhotos.length === 0) return AANYA_STATUS_SLIDES;
+    return publicPhotos.map((photo) => ({
       id: photo.id,
       imageUrl: photo.dataUrl,
       caption:
@@ -462,7 +486,9 @@ export default function App() {
   // Backfill vision descriptions & status captions for any saved custom photos missing them
   useEffect(() => {
     const pending = customPhotos.filter(
-      (p) => (!p.aiDescription || !p.statusCaption) && !backfilledPhotoIdsRef.current.has(p.id)
+      (p) =>
+        (!p.aiDescription || (p.category !== 'private' && !p.statusCaption)) &&
+        !backfilledPhotoIdsRef.current.has(p.id)
     );
     if (pending.length === 0) return;
 
@@ -543,6 +569,28 @@ export default function App() {
     [customPhotos]
   );
 
+  const handleUpdateCustomPhoto = useCallback(
+    (id: string, patch: Partial<CustomAanyaPhoto>): boolean => {
+      const next = customPhotos.map((p) => (p.id === id ? { ...p, ...patch } : p));
+      const saved = saveCustomPhotos(next);
+      if (!saved) {
+        setPhotoNotice('Browser storage is full—try removing an older photo first.');
+        return false;
+      }
+      if (patch.category === 'private' && customAvatar) {
+        const updated = next.find((p) => p.id === id);
+        if (updated && customAvatar === updated.dataUrl) {
+          saveCustomAvatar(null);
+          setCustomAvatar(null);
+        }
+      }
+      setPhotoNotice(null);
+      setCustomPhotos(next);
+      return true;
+    },
+    [customAvatar, customPhotos]
+  );
+
   const handleRemoveCustomPhoto = useCallback(
     (id: string) => {
       const removed = customPhotos.find((p) => p.id === id);
@@ -592,9 +640,25 @@ export default function App() {
     setReplyTarget({
       id: msg.id,
       sender: msg.sender,
-      text: msg.text || (msg.imageUrl ? 'Photo' : 'Message'),
+      text: msg.text || (msg.isViewOnce ? 'View-once photo' : msg.imageUrl ? 'Photo' : 'Message'),
     });
     inputRef.current?.focus();
+  }, []);
+
+  const handleOpenImage = useCallback((msg: ChatMessage) => {
+    if (msg.isViewOnce) {
+      if (msg.viewOnceOpened || !msg.imageUrl) return;
+      setLightboxMessage(msg);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? { ...m, viewOnceOpened: true, imageUrl: undefined }
+            : m
+        )
+      );
+      return;
+    }
+    setLightboxMessage(msg);
   }, []);
 
   const handleJumpToMessage = useCallback((messageId: string) => {
@@ -711,9 +775,11 @@ export default function App() {
           })),
           requestPhoto,
           sentPhotoIds,
-          customPhotos: customPhotos.map(({ id, label, aiDescription }) => ({
+          customPhotos: customPhotos.map(({ id, label, category, keywords, aiDescription }) => ({
             id,
             label,
+            category: category === 'private' ? 'private' : 'selfie',
+            keywords,
             aiDescription,
           })),
           mood,
@@ -772,6 +838,8 @@ export default function App() {
           imageUrl: resolvedImageUrl,
           imageId: data.imageId,
           imageAlt: data.imageAlt,
+          isViewOnce: Boolean(data.isPrivatePhoto) || undefined,
+          viewOnceOpened: data.isPrivatePhoto ? false : undefined,
           song: data.song,
           actionTag: data.actionTag,
           isVoiceNote: replyIsVoiceNote,
@@ -1058,17 +1126,52 @@ export default function App() {
     void sendMessage(promptText, { action: actionId });
   };
 
+  const awardScoreboard = useCallback(
+    (update: {
+      youWin?: number;
+      aanyaWin?: number;
+      played?: number;
+      lovePoints?: number;
+      streakResult?: 'hit' | 'miss' | 'keep';
+    }) => {
+      setScoreboard((prev) => {
+        const nextStreak =
+          update.streakResult === 'hit'
+            ? prev.currentStreak + 1
+            : update.streakResult === 'miss'
+              ? 0
+              : prev.currentStreak;
+        return {
+          youWins: prev.youWins + (update.youWin ?? 0),
+          aanyaWins: prev.aanyaWins + (update.aanyaWin ?? 0),
+          gamesPlayed: prev.gamesPlayed + (update.played ?? 0),
+          lovePoints: prev.lovePoints + (update.lovePoints ?? 0),
+          currentStreak: nextStreak,
+          bestStreak: Math.max(prev.bestStreak, nextStreak),
+        };
+      });
+    },
+    []
+  );
+
+  const handleResetScoreboard = useCallback(() => {
+    setScoreboard(DEFAULT_COUPLE_SCOREBOARD);
+  }, []);
+
   const getRecentGamePrompts = useCallback((): string[] => {
-    return messages
+    return messagesRef.current
       .map((m) => {
         if (!m.game) return '';
         if (m.game.kind === 'this_or_that' || m.game.kind === 'quiz') return m.game.question;
         if (m.game.kind === 'truth_or_dare') return m.game.prompt || '';
+        if (m.game.kind === 'twenty_questions') return m.game.secretItem;
+        if (m.game.kind === 'rapid_fire') return m.game.questions.map((q) => q.question).join(' | ');
+        if (m.game.kind === 'complete_shayari') return m.game.lineOne;
         return '';
       })
       .filter(Boolean)
       .slice(-8);
-  }, [messages]);
+  }, []);
 
   const handleStartCoupleGame = useCallback(
     async (kind: CoupleGameKind) => {
@@ -1137,6 +1240,60 @@ export default function App() {
           };
           setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
           playReceiveChime(isMuted);
+        } else if (kind === 'twenty_questions') {
+          const game = await fetchTwentyQuestionsStart({
+            mood,
+            userName: userName.trim(),
+            memories,
+            recentPrompts,
+            sessionId: chatSessionIdRef.current,
+          });
+          const gameMessage: ChatMessage = {
+            id: createId('game'),
+            sender: 'aanya',
+            text: 'Maine ek secret cheez sochi hai 🔮 20 questions mein guess karo!',
+            timestamp: Date.now(),
+            status: 'read',
+            game,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+          playReceiveChime(isMuted);
+        } else if (kind === 'rapid_fire') {
+          const game = await fetchRapidFireRound({
+            mood,
+            userName: userName.trim(),
+            memories,
+            recentPrompts,
+            sessionId: chatSessionIdRef.current,
+          });
+          const gameMessage: ChatMessage = {
+            id: createId('game'),
+            sender: 'aanya',
+            text: 'Rapid-Fire time ⚡ Dekhte hain humari compatibility kitne % hai!',
+            timestamp: Date.now(),
+            status: 'read',
+            game,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+          playReceiveChime(isMuted);
+        } else if (kind === 'complete_shayari') {
+          const game = await fetchShayariStart({
+            mood,
+            userName: userName.trim(),
+            memories,
+            recentPrompts,
+            sessionId: chatSessionIdRef.current,
+          });
+          const gameMessage: ChatMessage = {
+            id: createId('game'),
+            sender: 'aanya',
+            text: 'Ek adhoori shayari likhi hai... doosri line tum poori karo 🪶❤️',
+            timestamp: Date.now(),
+            status: 'read',
+            game,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), gameMessage]);
+          playReceiveChime(isMuted);
         } else {
           const game = await fetchQuizRound({
             mood,
@@ -1179,21 +1336,25 @@ export default function App() {
     if (!pendingGameMsg) return;
 
     const timer = window.setTimeout(() => {
+      const current = messagesRef.current.find((m) => m.id === pendingGameMsg.id);
+      if (!current || current.game?.kind !== 'tictactoe') return;
+      const g = current.game;
+      if (g.winner !== null || g.turn !== 'aanya') return;
+      const moveIdx = pickAanyaTicTacToeMove(g.board);
+      if (moveIdx === -1) return;
+      const nextBoard = [...g.board];
+      nextBoard[moveIdx] = 'aanya';
+      const check = evaluateTicTacToe(nextBoard);
+      const nextAanyaScore = check.winner === 'aanya' ? g.aanyaScore + 1 : g.aanyaScore;
+
       setMessages((prev) =>
         prev.map((msg) => {
           if (msg.id !== pendingGameMsg.id || msg.game?.kind !== 'tictactoe') return msg;
-          const g = msg.game;
-          if (g.winner !== null || g.turn !== 'aanya') return msg;
-          const moveIdx = pickAanyaTicTacToeMove(g.board);
-          if (moveIdx === -1) return msg;
-          const nextBoard = [...g.board];
-          nextBoard[moveIdx] = 'aanya';
-          const check = evaluateTicTacToe(nextBoard);
-          const nextAanyaScore = check.winner === 'aanya' ? g.aanyaScore + 1 : g.aanyaScore;
+          if (msg.game.winner !== null || msg.game.turn !== 'aanya') return msg;
           return {
             ...msg,
             game: {
-              ...g,
+              ...msg.game,
               board: nextBoard,
               turn: 'user',
               winner: check.winner,
@@ -1204,32 +1365,47 @@ export default function App() {
           };
         })
       );
+
+      if (check.winner === 'aanya') {
+        awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 5, streakResult: 'miss' });
+      } else if (check.winner === 'draw') {
+        awardScoreboard({ played: 1, lovePoints: 5, streakResult: 'keep' });
+      }
       playReceiveChime(isMuted);
     }, 420);
 
     return () => window.clearTimeout(timer);
-  }, [isMuted, messages]);
+  }, [awardScoreboard, isMuted, messages]);
 
   const gameActions = useMemo<GameInteractionCallbacks>(
     () => ({
       onTicTacToeMove: (messageId, cellIndex) => {
         unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'tictactoe') return;
+        const g = existing.game;
+        if (g.winner !== null || g.turn !== 'user' || g.board[cellIndex] !== null) return;
+
+        const nextBoard = [...g.board];
+        nextBoard[cellIndex] = 'user';
+        const check = evaluateTicTacToe(nextBoard);
+        const nextUserScore = check.winner === 'user' ? g.userScore + 1 : g.userScore;
+
         setMessages((prev) =>
           prev.map((msg) => {
             if (msg.id !== messageId || msg.game?.kind !== 'tictactoe') return msg;
-            const g = msg.game;
-            if (g.winner !== null || g.turn !== 'user' || g.board[cellIndex] !== null) {
+            if (
+              msg.game.winner !== null ||
+              msg.game.turn !== 'user' ||
+              msg.game.board[cellIndex] !== null
+            ) {
               return msg;
             }
-            const nextBoard = [...g.board];
-            nextBoard[cellIndex] = 'user';
-            const check = evaluateTicTacToe(nextBoard);
             if (check.winner) {
-              const nextUserScore = check.winner === 'user' ? g.userScore + 1 : g.userScore;
               return {
                 ...msg,
                 game: {
-                  ...g,
+                  ...msg.game,
                   board: nextBoard,
                   turn: 'user',
                   winner: check.winner,
@@ -1242,13 +1418,19 @@ export default function App() {
             return {
               ...msg,
               game: {
-                ...g,
+                ...msg.game,
                 board: nextBoard,
                 turn: 'aanya',
               },
             };
           })
         );
+
+        if (check.winner === 'user') {
+          awardScoreboard({ youWin: 1, played: 1, lovePoints: 15, streakResult: 'hit' });
+        } else if (check.winner === 'draw') {
+          awardScoreboard({ played: 1, lovePoints: 5, streakResult: 'keep' });
+        }
         playSendPop(isMuted);
       },
 
@@ -1274,6 +1456,11 @@ export default function App() {
 
       onThisOrThatPick: (messageId, choice) => {
         unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'this_or_that') return;
+        if (existing.game.userChoice !== undefined) return;
+        const isMatch = choice === existing.game.aanyaChoice;
+
         playSendPop(isMuted);
         setMessages((prev) =>
           prev.map((msg) => {
@@ -1288,6 +1475,11 @@ export default function App() {
             };
           })
         );
+        awardScoreboard({
+          played: 1,
+          lovePoints: isMatch ? 12 : 6,
+          streakResult: isMatch ? 'hit' : 'miss',
+        });
       },
 
       onThisOrThatNext: (messageId) => {
@@ -1375,6 +1567,17 @@ export default function App() {
       },
 
       onTruthOrDareAnswerInChat: (messageId, prompt, mode) => {
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (existing?.game?.kind === 'truth_or_dare' && !existing.game.answered) {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === messageId && msg.game?.kind === 'truth_or_dare'
+                ? { ...msg, game: { ...msg.game, answered: true } }
+                : msg
+            )
+          );
+          awardScoreboard({ played: 1, lovePoints: 10, streakResult: 'hit' });
+        }
         setReplyTarget({
           id: messageId,
           sender: 'aanya',
@@ -1385,12 +1588,16 @@ export default function App() {
 
       onQuizSelect: (messageId, optionIndex) => {
         unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'quiz') return;
+        if (existing.game.selectedIndex !== undefined) return;
+        const isCorrect = optionIndex === existing.game.correctIndex;
+
         playSendPop(isMuted);
         setMessages((prev) =>
           prev.map((msg) => {
             if (msg.id !== messageId || msg.game?.kind !== 'quiz') return msg;
             if (msg.game.selectedIndex !== undefined) return msg;
-            const isCorrect = optionIndex === msg.game.correctIndex;
             return {
               ...msg,
               game: {
@@ -1402,6 +1609,13 @@ export default function App() {
             };
           })
         );
+        awardScoreboard({
+          youWin: isCorrect ? 1 : 0,
+          aanyaWin: isCorrect ? 0 : 1,
+          played: 1,
+          lovePoints: isCorrect ? 15 : 5,
+          streakResult: isCorrect ? 'hit' : 'miss',
+        });
       },
 
       onQuizNext: (messageId) => {
@@ -1446,8 +1660,340 @@ export default function App() {
             );
           });
       },
+
+      onTwentyQuestionsAsk: (messageId, question) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'twenty_questions') return;
+        const g = existing.game;
+        if (g.status !== 'playing' || g.isLoading) return;
+
+        playSendPop(isMuted);
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'twenty_questions'
+              ? { ...msg, game: { ...msg.game, isLoading: true } }
+              : msg
+          )
+        );
+
+        void fetchTwentyQuestionsAnswer({
+          mood,
+          userName: userName.trim(),
+          memories,
+          sessionId: chatSessionIdRef.current,
+          secretItem: g.secretItem,
+          category: g.category,
+          question,
+          questionsUsed: g.qaLog.length + 1,
+          maxQuestions: g.maxQuestions,
+        })
+          .then((res) => {
+            const nextCount = g.qaLog.length + 1;
+            const nextStatus: 'playing' | 'won' | 'lost' = res.isCorrectGuess
+              ? 'won'
+              : nextCount >= g.maxQuestions
+                ? 'lost'
+                : 'playing';
+
+            setMessages((prev) =>
+              prev.map((msg) => {
+                if (msg.id !== messageId || msg.game?.kind !== 'twenty_questions') return msg;
+                return {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    qaLog: [
+                      ...msg.game.qaLog,
+                      { question, answer: res.answer, isCorrect: res.isCorrectGuess },
+                    ],
+                    status: nextStatus,
+                    verdictText:
+                      nextStatus === 'playing'
+                        ? undefined
+                        : res.verdictText ||
+                          (nextStatus === 'won'
+                            ? `Bilkul sahi! "${msg.game.secretItem}" hi socha tha maine 🎉❤️`
+                            : `20 questions ho gaye! Answer tha "${msg.game.secretItem}" 😉`),
+                    isLoading: false,
+                  },
+                };
+              })
+            );
+
+            if (nextStatus === 'won') {
+              awardScoreboard({ youWin: 1, played: 1, lovePoints: 25, streakResult: 'hit' });
+            } else if (nextStatus === 'lost') {
+              awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 8, streakResult: 'miss' });
+            }
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'twenty_questions'
+                  ? { ...msg, game: { ...msg.game, isLoading: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onTwentyQuestionsGiveUp: (messageId) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'twenty_questions') return;
+        if (existing.game.status !== 'playing') return;
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'twenty_questions'
+              ? {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    status: 'gave_up',
+                    verdictText: `Chalo koi nahi! Maine "${msg.game.secretItem}" socha tha 😉`,
+                    isLoading: false,
+                  },
+                }
+              : msg
+          )
+        );
+        awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 5, streakResult: 'miss' });
+      },
+
+      onTwentyQuestionsNext: (messageId) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'twenty_questions'
+              ? { ...msg, game: { ...msg.game, isLoadingNext: true } }
+              : msg
+          )
+        );
+        void fetchTwentyQuestionsStart({
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((nextGame) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'twenty_questions'
+                  ? { ...msg, game: nextGame }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'twenty_questions'
+                  ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onRapidFirePick: (messageId, choice) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'rapid_fire') return;
+        const g = existing.game;
+        if (g.answers[g.currentIndex] !== undefined) return;
+
+        playSendPop(isMuted);
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || msg.game?.kind !== 'rapid_fire') return msg;
+            if (msg.game.answers[msg.game.currentIndex] !== undefined) return msg;
+            const nextAnswers = [...msg.game.answers];
+            nextAnswers[msg.game.currentIndex] = choice;
+            return {
+              ...msg,
+              game: {
+                ...msg.game,
+                answers: nextAnswers,
+              },
+            };
+          })
+        );
+      },
+
+      onRapidFireNextQuestion: (messageId) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'rapid_fire') return;
+        const g = existing.game;
+        const nextIndex = g.currentIndex + 1;
+        const isCompleting = nextIndex >= g.questions.length;
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'rapid_fire'
+              ? {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    currentIndex: msg.game.currentIndex + 1,
+                  },
+                }
+              : msg
+          )
+        );
+
+        if (isCompleting && g.questions.length > 0) {
+          const matches = g.questions.reduce(
+            (acc, q, idx) => (g.answers[idx] === q.aanyaChoice ? acc + 1 : acc),
+            0
+          );
+          const won = matches >= Math.ceil(g.questions.length / 2);
+          awardScoreboard({
+            youWin: won ? 1 : 0,
+            aanyaWin: won ? 0 : 1,
+            played: 1,
+            lovePoints: 10 + matches * 4,
+            streakResult: won ? 'hit' : 'keep',
+          });
+          playReceiveChime(isMuted);
+        }
+      },
+
+      onRapidFireReplay: (messageId) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'rapid_fire'
+              ? { ...msg, game: { ...msg.game, isLoadingNext: true } }
+              : msg
+          )
+        );
+        void fetchRapidFireRound({
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((nextGame) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'rapid_fire'
+                  ? { ...msg, game: nextGame }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'rapid_fire'
+                  ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onShayariSubmit: (messageId, lineTwo) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing || existing.game?.kind !== 'complete_shayari') return;
+        const g = existing.game;
+        if (g.userLineTwo || g.isLoading) return;
+
+        playSendPop(isMuted);
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'complete_shayari'
+              ? { ...msg, game: { ...msg.game, isLoading: true } }
+              : msg
+          )
+        );
+
+        void fetchShayariJudge({
+          mood,
+          userName: userName.trim(),
+          memories,
+          sessionId: chatSessionIdRef.current,
+          lineOne: g.lineOne,
+          userLineTwo: lineTwo,
+        })
+          .then((res) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'complete_shayari'
+                  ? {
+                      ...msg,
+                      game: {
+                        ...msg.game,
+                        userLineTwo: lineTwo,
+                        rating: res.rating,
+                        aanyaReaction: res.aanyaReaction,
+                        isLoading: false,
+                      },
+                    }
+                  : msg
+              )
+            );
+            awardScoreboard({ youWin: 1, played: 1, lovePoints: 15, streakResult: 'hit' });
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'complete_shayari'
+                  ? { ...msg, game: { ...msg.game, isLoading: false } }
+                  : msg
+              )
+            );
+          });
+      },
+
+      onShayariNext: (messageId) => {
+        unlockAudio();
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId && msg.game?.kind === 'complete_shayari'
+              ? { ...msg, game: { ...msg.game, isLoadingNext: true } }
+              : msg
+          )
+        );
+        void fetchShayariStart({
+          mood,
+          userName: userName.trim(),
+          memories,
+          recentPrompts: getRecentGamePrompts(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((nextGame) => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'complete_shayari'
+                  ? { ...msg, game: nextGame }
+                  : msg
+              )
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === messageId && msg.game?.kind === 'complete_shayari'
+                  ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
+                  : msg
+              )
+            );
+          });
+      },
     }),
-    [getRecentGamePrompts, isMuted, memories, mood, userName]
+    [awardScoreboard, getRecentGamePrompts, isMuted, memories, mood, userName]
   );
 
   const handleReplyToStatus = (replyText: string, statusCaption: string) => {
@@ -1695,19 +2241,41 @@ export default function App() {
             </div>
           </div>
 
-          {/* Interactive Couple Games */}
+          {/* Interactive Couple Games + Shared Scoreboard */}
           <div className="px-4 py-4 border-b border-[#e9edef] dark:border-[#222e35]">
-            <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0] mb-2.5">
-              Couple games
-            </h2>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xs font-semibold text-[#54656f] dark:text-[#8696a0]">
+                Couple games
+              </h2>
+              {scoreboard.lovePoints > 0 && (
+                <span className="text-[11px] font-medium tabular-nums text-[#008069] dark:text-[#00a884]">
+                  {scoreboard.lovePoints} pts
+                </span>
+              )}
+            </div>
+
+            <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] flex items-center justify-between gap-2 text-[11.5px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Trophy className="w-3.5 h-3.5 text-[#00a884] shrink-0" />
+                <span className="font-medium text-[#111b21] dark:text-[#e9edef] tabular-nums truncate">
+                  You {scoreboard.youWins} – {scoreboard.aanyaWins} Aanya
+                </span>
+              </div>
+              <span className="text-[#667781] dark:text-[#8696a0] tabular-nums shrink-0">
+                Best streak {scoreboard.bestStreak}
+              </span>
+            </div>
+
             <div className="grid grid-cols-2 gap-1.5">
-              {COUPLE_GAMES.map((game) => (
+              {COUPLE_GAMES.map((game, idx) => (
                 <button
                   key={game.id}
                   type="button"
                   disabled={isSending}
                   onClick={() => void handleStartCoupleGame(game.id)}
-                  className="px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-left text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] transition-colors disabled:opacity-45 cursor-pointer"
+                  className={`px-2.5 py-2 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] hover:bg-[#e7f8f3] dark:hover:bg-[#15312b] text-left text-[#111b21] dark:text-[#e9edef] hover:text-[#006954] dark:hover:text-[#7ef2d4] transition-colors disabled:opacity-45 cursor-pointer ${
+                    COUPLE_GAMES.length % 2 === 1 && idx === COUPLE_GAMES.length - 1 ? 'col-span-2' : ''
+                  }`}
                 >
                   <div className="text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap">
                     <span>{game.emoji}</span>
@@ -1742,7 +2310,7 @@ export default function App() {
                   <button
                     key={photo.id}
                     type="button"
-                    onClick={() => setLightboxMessage(photo)}
+                    onClick={() => handleOpenImage(photo)}
                     aria-label="View shared photo"
                     className="aspect-[3/4] rounded-lg overflow-hidden bg-[#e9edef] dark:bg-[#202c33] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"
                   >
@@ -1912,7 +2480,7 @@ export default function App() {
                     showTail={showTail}
                     isHighlighted={highlightedId === msg.id}
                     isSpeaking={speakingId === msg.id}
-                    onImageClick={setLightboxMessage}
+                    onImageClick={handleOpenImage}
                     onReact={handleReact}
                     onReply={handleStartReply}
                     onJumpToMessage={handleJumpToMessage}
@@ -2211,6 +2779,7 @@ export default function App() {
         onUpdateAvatar={handleUpdateAvatar}
         customPhotos={customPhotos}
         onAddCustomPhotos={handleAddCustomPhotos}
+        onUpdateCustomPhoto={handleUpdateCustomPhoto}
         onRemoveCustomPhoto={handleRemoveCustomPhoto}
         statusCount={statusSlides.length}
         photoNotice={photoNotice}
@@ -2233,7 +2802,9 @@ export default function App() {
         }
         onOpenStatus={handleOpenStatus}
         sharedPhotos={sharedPhotos}
-        onOpenPhoto={setLightboxMessage}
+        onOpenPhoto={handleOpenImage}
+        scoreboard={scoreboard}
+        onResetScoreboard={handleResetScoreboard}
         onClearChat={handleClearChat}
       />
 
