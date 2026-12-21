@@ -28,11 +28,80 @@ const audioAi = new GoogleGenAI({
   },
 });
 
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
 const TTS_VOICE = 'Zephyr';
 const TTS_CACHE_LIMIT = 40;
 const ttsCache = new Map<string, Buffer>();
-let ttsCooldownUntil = 0;
+const ttsModelCooldownUntil = new Map<string, number>();
+
+async function createTtsWithFallback(
+  cleanText: string,
+  mood: MoodKey,
+  stream: boolean
+): Promise<unknown> {
+  const now = Date.now();
+  const available = TTS_MODELS.filter((m) => now >= (ttsModelCooldownUntil.get(m) ?? 0));
+  if (available.length === 0) {
+    const err = new Error('Daily free voice limit reached on your API key. Using device voice until reset.');
+    (err as Error & { status?: number }).status = 429;
+    throw err;
+  }
+
+  let lastError: unknown;
+  for (let i = 0; i < available.length; i += 1) {
+    const model = available[i];
+    try {
+      const result = await audioAi.interactions.create({
+        model,
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: buildTtsStyle(mood),
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'hi-IN',
+              voice: TTS_VOICE,
+            },
+          ],
+        },
+        ...(stream ? { stream: true } : {}),
+        store: false,
+      } as Parameters<typeof audioAi.interactions.create>[0]);
+      ttsModelCooldownUntil.delete(model);
+      if (model !== TTS_MODELS[0] && i === 0) {
+        console.info(`Skipped rate-limited ${TTS_MODELS[0]}; synthesized voice with ${model}`);
+      } else if (i > 0) {
+        console.warn(`Primary TTS model rate-limited; switched to fallback model: ${model}`);
+      }
+      return result;
+    } catch (err) {
+      lastError = err;
+      const status = extractApiErrorStatus(err);
+      if (status === 429) {
+        const cooldownMs = parseRetryDelayMs(extractApiErrorMessage(err));
+        ttsModelCooldownUntil.set(model, Date.now() + cooldownMs);
+        if (i < available.length - 1) {
+          console.warn(
+            `TTS model ${model} returned 429; cooling down for ${Math.round(cooldownMs / 1000)}s and trying ${available[i + 1]}`
+          );
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
 
 function getCachedTts(key: string): Buffer | null {
   const hit = ttsCache.get(key);
@@ -658,36 +727,7 @@ async function createServer() {
         return;
       }
 
-      if (Date.now() < ttsCooldownUntil) {
-        res.status(429).json({ error: 'Voice quota temporarily cooling down.' });
-        return;
-      }
-
-      const interaction = (await audioAi.interactions.create({
-        model: TTS_MODEL,
-        input: [
-          {
-            type: 'text',
-            text: cleanText,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style: buildTtsStyle(mood),
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: 'hi-IN',
-              voice: TTS_VOICE,
-            },
-          ],
-        },
-        store: false,
-      } as Parameters<typeof audioAi.interactions.create>[0])) as {
+      const interaction = (await createTtsWithFallback(cleanText, mood, false)) as {
         output_audio?: { data?: string };
       };
 
@@ -703,12 +743,12 @@ async function createServer() {
     } catch (err) {
       const status = extractApiErrorStatus(err);
       const rawMessage = extractApiErrorMessage(err);
-      console.error('TTS API error:', status, rawMessage);
       if (status === 429) {
-        ttsCooldownUntil = Date.now() + parseRetryDelayMs(rawMessage);
+        console.warn('TTS API quota reached:', rawMessage);
         res.status(429).json({ error: formatRateLimitMessage(rawMessage) });
         return;
       }
+      console.error('TTS API error:', status, rawMessage);
       res.status(500).json({ error: 'Could not generate natural voice right now.' });
     }
   });
@@ -736,37 +776,7 @@ async function createServer() {
         return;
       }
 
-      if (Date.now() < ttsCooldownUntil) {
-        res.status(429).json({ error: 'Voice quota temporarily cooling down.' });
-        return;
-      }
-
-      const stream = (await audioAi.interactions.create({
-        model: TTS_MODEL,
-        input: [
-          {
-            type: 'text',
-            text: cleanText,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style: buildTtsStyle(mood),
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: 'hi-IN',
-              voice: TTS_VOICE,
-            },
-          ],
-        },
-        stream: true,
-        store: false,
-      } as Parameters<typeof audioAi.interactions.create>[0])) as AsyncIterable<{
+      const stream = (await createTtsWithFallback(cleanText, mood, true)) as AsyncIterable<{
         event_type?: string;
         delta?: { type?: string; data?: string };
       }>;
@@ -790,9 +800,10 @@ async function createServer() {
     } catch (err) {
       const status = extractApiErrorStatus(err);
       const rawMessage = extractApiErrorMessage(err);
-      console.error('TTS stream error:', status, rawMessage);
       if (status === 429) {
-        ttsCooldownUntil = Date.now() + parseRetryDelayMs(rawMessage);
+        console.warn('TTS stream quota reached:', rawMessage);
+      } else {
+        console.error('TTS stream error:', status, rawMessage);
       }
       if (!res.headersSent) {
         res.status(status === 429 ? 429 : 500).json({

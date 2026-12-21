@@ -62,6 +62,7 @@ import {
   getSpeechRecognitionCtor,
   speakAsAanya,
   stopSpeaking,
+  unlockSpeechAudio,
   type SpeechRecognitionInstance,
 } from './utils/speech';
 import {
@@ -766,9 +767,12 @@ export default function App() {
   }, [sendMessage, stopVoiceRecorder]);
 
   const handleVoiceCallTurn = useCallback(
-    async (spokenText: string, moodOverride: AanyaMood): Promise<string | null> => {
+    async (
+      spokenText: string,
+      moodOverride: AanyaMood
+    ): Promise<{ reply?: string; error?: string }> => {
       const trimmed = spokenText.trim();
-      if (!trimmed) return null;
+      if (!trimmed) return { error: 'Didn’t catch any words—try again.' };
 
       const quickFacts = extractQuickMemoriesFromText(trimmed);
       const memoriesForTurn =
@@ -798,32 +802,45 @@ export default function App() {
           ? Intl.DateTimeFormat().resolvedOptions().timeZone
           : undefined;
 
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [...recentChatContext, ...nextCallHistory],
-          mood: moodOverride,
-          userName: userName.trim(),
-          memories: memoriesForTurn,
-          isVoiceCall: true,
-          localHour: now.getHours(),
-          localTime: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-          localDate: now.toLocaleDateString([], {
-            weekday: 'long',
-            month: 'long',
-            day: 'numeric',
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 20_000);
+      let response: Response;
+      try {
+        response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [...recentChatContext, ...nextCallHistory],
+            mood: moodOverride,
+            userName: userName.trim(),
+            memories: memoriesForTurn,
+            isVoiceCall: true,
+            localHour: now.getHours(),
+            localTime: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+            localDate: now.toLocaleDateString([], {
+              weekday: 'long',
+              month: 'long',
+              day: 'numeric',
+            }),
+            timeZone,
           }),
-          timeZone,
-        }),
-      });
+          signal: controller.signal,
+        });
+      } catch {
+        return { error: 'Reply timed out—try speaking again.' };
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
 
       const data = (await response.json()) as Partial<ChatApiResponse> & {
         error?: string;
       };
 
-      if (!response.ok || !data.reply) {
-        return null;
+      if (!response.ok) {
+        return { error: data.error || 'Could not reach Aanya right now.' };
+      }
+      if (!data.reply) {
+        return { error: 'Aanya couldn’t reply right now—try again.' };
       }
 
       if (Array.isArray(data.memoryUpdates) && data.memoryUpdates.length > 0) {
@@ -837,7 +854,7 @@ export default function App() {
         { sender: 'aanya' as const, text: data.reply },
       ].slice(-18);
 
-      return data.reply;
+      return { reply: data.reply };
     },
     [memories, messages, userName]
   );
@@ -1210,6 +1227,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 unlockAudio();
+                unlockSpeechAudio();
                 stopSpeaking();
                 setSpeakingId(null);
                 setCallOpen(true);
