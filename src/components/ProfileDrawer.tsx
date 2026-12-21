@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Moon, Sun, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { Moon, Plus, Sun, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import { AANYA_PROFILE, MOOD_OPTIONS } from '../constants';
 import type { AanyaMood, ChatMessage } from '../types';
 import { Avatar } from './Avatar';
@@ -15,6 +15,9 @@ interface ProfileDrawerProps {
   onChangeMood: (mood: AanyaMood) => void;
   userName: string;
   onChangeUserName: (name: string) => void;
+  memories: string[];
+  onAddMemory: (note: string) => void;
+  onRemoveMemory: (index: number) => void;
   onOpenStatus: () => void;
   sharedPhotos: ChatMessage[];
   onOpenPhoto: (message: ChatMessage) => void;
@@ -32,16 +35,21 @@ export function ProfileDrawer({
   onChangeMood,
   userName,
   onChangeUserName,
+  memories,
+  onAddMemory,
+  onRemoveMemory,
   onOpenStatus,
   sharedPhotos,
   onOpenPhoto,
   onClearChat,
 }: ProfileDrawerProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [newMemoryDraft, setNewMemoryDraft] = useState('');
 
   useEffect(() => {
     if (!open) {
       setConfirmClear(false);
+      setNewMemoryDraft('');
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -132,6 +140,70 @@ export function ProfileDrawer({
               placeholder="So Aanya calls you by name..."
               className="mt-2 w-full h-10 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[14.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
             />
+          </div>
+
+          {/* Saved Key Details / Memory */}
+          <div className="mt-2.5 px-6 py-4 bg-white dark:bg-[#111b21] border-y border-[#e9edef] dark:border-[#202c33]">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-[#008069] dark:text-[#00a884]">
+                What Aanya remembers
+              </p>
+              <span className="text-xs tabular-nums text-[#667781] dark:text-[#8696a0]">
+                {memories.length}/20
+              </span>
+            </div>
+            {memories.length === 0 ? (
+              <p className="mt-2 text-xs text-[#667781] dark:text-[#8696a0] leading-relaxed">
+                Key details like your city, favorite food, work, or inside jokes are saved automatically as you chat.
+              </p>
+            ) : (
+              <ul className="mt-2.5 space-y-1.5">
+                {memories.map((item, idx) => (
+                  <li
+                    key={`${idx}-${item}`}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#f6f7f8] dark:bg-[#1a252b] text-[13px] text-[#111b21] dark:text-[#e9edef]"
+                  >
+                    <span className="leading-snug break-words min-w-0 flex-1">{item}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveMemory(idx)}
+                      aria-label={`Forget ${item}`}
+                      className="w-7 h-7 shrink-0 flex items-center justify-center rounded-md text-[#667781] dark:text-[#8696a0] hover:text-[#d92d20] dark:hover:text-[#f97066] hover:bg-[#e9edef] dark:hover:bg-[#24323a] transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = newMemoryDraft.trim();
+                if (!cleaned) return;
+                onAddMemory(cleaned);
+                setNewMemoryDraft('');
+              }}
+              className="mt-2.5 flex items-center gap-2"
+            >
+              <input
+                type="text"
+                maxLength={140}
+                value={newMemoryDraft}
+                onChange={(e) => setNewMemoryDraft(e.target.value)}
+                placeholder="Add detail (e.g. Loves momos)"
+                className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[#f0f2f5] dark:bg-[#202c33] text-[13.5px] text-[#111b21] dark:text-[#e9edef] placeholder:text-[#667781] dark:placeholder:text-[#8696a0] focus:outline-none focus:ring-2 focus:ring-[#00a884]"
+              />
+              <button
+                type="submit"
+                disabled={!newMemoryDraft.trim()}
+                aria-label="Save detail"
+                className="h-9 px-2.5 rounded-lg bg-[#00a884] text-white text-xs font-medium flex items-center gap-1 hover:bg-[#008f72] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-default shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </form>
           </div>
 
           {/* Aanya's mood */}

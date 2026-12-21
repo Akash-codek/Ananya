@@ -64,6 +64,11 @@ import {
   stopSpeaking,
   type SpeechRecognitionInstance,
 } from './utils/speech';
+import {
+  extractQuickMemoriesFromText,
+  loadInitialMemories,
+  mergeMemories,
+} from './utils/memory';
 
 function loadInitialMessages(): ChatMessage[] {
   try {
@@ -201,6 +206,7 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(loadInitialMuted);
   const [mood, setMood] = useState<AanyaMood>(loadInitialMood);
   const [userName, setUserName] = useState<string>(loadUserName);
+  const [memories, setMemories] = useState<string[]>(() => loadInitialMemories(messages));
   const [statusSeen, setStatusSeen] = useState<boolean>(loadStatusSeen);
 
   const [inputValue, setInputValue] = useState('');
@@ -293,6 +299,14 @@ export default function App() {
       // Ignore
     }
   }, [userName]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.memories, JSON.stringify(memories));
+    } catch {
+      // Ignore
+    }
+  }, [memories]);
 
   // Cleanup speech synthesis & voice recorder on unmount
   useEffect(() => {
@@ -507,8 +521,15 @@ export default function App() {
           day: 'numeric',
         });
 
+        const quickFacts = extractQuickMemoriesFromText(userText);
+        const memoriesForTurn =
+          quickFacts.length > 0 ? mergeMemories(memories, quickFacts) : memories;
+        if (quickFacts.length > 0) {
+          setMemories((prev) => mergeMemories(prev, quickFacts));
+        }
+
         const apiPayload = {
-          messages: nextHistoryForApi.slice(-26).map((m) => ({
+          messages: nextHistoryForApi.slice(-36).map((m) => ({
             sender: m.sender,
             text: m.text,
             hasImage: Boolean(m.imageUrl),
@@ -518,6 +539,7 @@ export default function App() {
           sentPhotoIds,
           mood,
           userName: userName.trim(),
+          memories: memoriesForTurn,
           action,
           localHour: now.getHours(),
           localTime,
@@ -537,6 +559,11 @@ export default function App() {
 
         if (!response.ok) {
           throw new Error(data.error || 'Could not reach Aanya right now.');
+        }
+
+        if (Array.isArray(data.memoryUpdates) && data.memoryUpdates.length > 0) {
+          const updates = data.memoryUpdates;
+          setMemories((prev) => mergeMemories(prev, updates));
         }
 
         if (data.imageId) {
@@ -612,7 +639,7 @@ export default function App() {
         }
       }
     },
-    [callOpen, isMuted, isSending, messages, mood, replyTarget, sentPhotoIds, userName]
+    [callOpen, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
   );
 
   const stopVoiceRecorder = useCallback(() => {
@@ -1472,6 +1499,11 @@ export default function App() {
         onChangeMood={setMood}
         userName={userName}
         onChangeUserName={setUserName}
+        memories={memories}
+        onAddMemory={(note) => setMemories((prev) => mergeMemories(prev, [note]))}
+        onRemoveMemory={(idx) =>
+          setMemories((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
+        }
         onOpenStatus={handleOpenStatus}
         sharedPhotos={sharedPhotos}
         onOpenPhoto={setLightboxMessage}

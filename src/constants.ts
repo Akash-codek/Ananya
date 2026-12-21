@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   mood: 'aanya_mood_v1',
   userName: 'aanya_user_name_v1',
   statusSeen: 'aanya_status_seen_v1',
+  memories: 'aanya_memories_v1',
 };
 
 export function getIndianGreeting(userName?: string): ChatMessage {

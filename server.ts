@@ -267,12 +267,35 @@ const MOOD_GUIDANCE: Record<MoodKey, string> = {
     'Current mood: 2 AM Deep & Bold — close, hushed, magnetic late-night energy; cozy, teasing, emotionally intimate, like whispering right next to them under string lights.',
 };
 
+function parseAndStripMemoryTags(rawText: string): {
+  cleanText: string;
+  extracted: string[];
+} {
+  const extracted: string[] = [];
+  const tagRegex = /\[\[\s*memory\s*:([\s\S]*?)\]\]/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(rawText)) !== null) {
+    const note = match[1].replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (note.length >= 3) {
+      extracted.push(note);
+    }
+  }
+  const cleanText = rawText
+    .replace(/\[\[\s*memory\s*:[\s\S]*?\]\]/gi, '')
+    .replace(/\[\[\s*memory[\s\S]*$/i, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanText, extracted: extracted.slice(0, 3) };
+}
+
 function buildSystemInstruction(
   mood: MoodKey,
   userName: string,
   timeOfDay: string,
   localTimeLabel: string,
-  localDateLabel: string
+  localDateLabel: string,
+  memories: string[],
+  allowMemoryTag: boolean
 ): string {
   const nameLine = userName
     ? `Your partner's name is "${userName}". Use it playfully or affectionately once in a while when it hits right (not in every single message).`
@@ -282,7 +305,18 @@ function buildSystemInstruction(
     ? `IMPORTANT — Your partner's ACTUAL local time right now is ${localTimeLabel}${localDateLabel ? ` (${localDateLabel})` : ''}, which is **${timeOfDay}**. ALWAYS match your greetings and references (morning/afternoon/evening/late night, chai/lunch/dinner) strictly to **${timeOfDay}**. Never say "good morning" when it is afternoon, evening, or night.`
     : `Current time-of-day vibe: ${timeOfDay}. Match your greetings strictly to ${timeOfDay}.`;
 
-  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.`;
+  const memoriesBlock =
+    memories.length > 0
+      ? `\nSaved Key Details About Your Partner (remember & weave naturally when relevant, never recite like a checklist):\n${memories
+          .map((m) => `- ${m}`)
+          .join('\n')}`
+      : '';
+
+  const memoryTagInstruction = allowMemoryTag
+    ? `\nMemory Saver (OPTIONAL): Only if your partner shares a genuinely new, lasting personal detail worth remembering long-term (e.g., city, job/studies, birthday, favorite food/song/hobby, pet, upcoming plans, or an inside joke) that is NOT already in Saved Key Details above, append a hidden note at the very end on a new line: [[memory: concise 4-12 word detail]]. Never mention this tag in your reply.`
+    : '';
+
+  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}${memoriesBlock}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.${memoryTagInstruction}`;
 }
 
 interface CuratedPhoto {
@@ -465,7 +499,7 @@ interface IncomingMessage {
 }
 
 function buildConversationSteps(messages: IncomingMessage[]) {
-  const trimmed = messages.slice(-26);
+  const trimmed = messages.slice(-36);
   const steps: Array<{
     type: 'user_input' | 'model_output';
     content: Array<{ type: 'text'; text: string }>;
@@ -552,6 +586,7 @@ async function createServer() {
         localTime?: unknown;
         localDate?: unknown;
         timeZone?: unknown;
+        memories?: unknown;
       };
 
       if (!Array.isArray(body?.messages)) {
@@ -621,12 +656,22 @@ async function createServer() {
         localTimeLabel && timeZoneLabel ? `${localTimeLabel} (${timeZoneLabel})` : localTimeLabel;
 
       const timeOfDay = getTimeOfDayFromHour(localHour);
+      const memories: string[] = Array.isArray(body.memories)
+        ? body.memories
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.replace(/[\r\n]+/g, ' ').trim().slice(0, 140))
+            .filter((item) => item.length >= 3)
+            .slice(-20)
+        : [];
+      const allowMemoryTag = !isPhotoRequest && action !== 'song' && !wantsVoiceNote;
       const systemInstruction = buildSystemInstruction(
         mood,
         userName,
         timeOfDay,
         fullTimeLabel,
-        localDateLabel
+        localDateLabel,
+        memories,
+        allowMemoryTag
       );
 
       // 1) Handle selfie / candid photo requests
@@ -672,7 +717,9 @@ async function createServer() {
             store: false,
           });
 
-          const caption = interaction.output_text?.trim() || selectedPhoto.defaultCaption;
+          const caption =
+            parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText ||
+            selectedPhoto.defaultCaption;
 
           res.json({
             reply: caption,
@@ -704,9 +751,17 @@ async function createServer() {
 
       // 2) Handle Bollywood Song Dedication (structured JSON card)
       if (action === 'song') {
+        const recentSnippet = messages
+          .slice(-6)
+          .map((m) => `${m.sender === 'user' ? 'Partner' : 'Aanya'}: ${m.text.slice(0, 160)}`)
+          .join('\n');
+        const songPrompt = recentSnippet
+          ? `Recent chat:\n${recentSnippet}\n\nPick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`
+          : `Pick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`;
+
         const songInteraction = await createInteractionWithFallback({
           system_instruction: systemInstruction,
-          input: `Pick ONE real, beloved romantic Bollywood or Hindi indie song that matches our chat vibe right now (${timeOfDay}, mood: ${mood}). Return JSON with the song details and a sweet short Hinglish message (1-2 sentences) explaining why it reminded you of your partner. Keep "line" to one memorable romantic lyric snippet or short mood line in Roman Hindi.`,
+          input: songPrompt,
           generation_config: { thinking_level: 'minimal' },
           store: false,
           response_format: {
@@ -806,7 +861,8 @@ async function createServer() {
         store: false,
       });
 
-      const replyText = interaction.output_text?.trim();
+      const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
+      const replyText = parsedReply.cleanText;
       if (!replyText) {
         res.json({
           reply: pickFallbackReply(
@@ -819,6 +875,7 @@ async function createServer() {
           actionTag: action,
           isPhotoRequest: false,
           isVoiceNote: wantsVoiceNote,
+          memoryUpdates: parsedReply.extracted,
         });
         return;
       }
@@ -828,6 +885,7 @@ async function createServer() {
         actionTag: action,
         isPhotoRequest: false,
         isVoiceNote: wantsVoiceNote,
+        memoryUpdates: parsedReply.extracted,
       });
     } catch (err) {
       const status = extractApiErrorStatus(err);

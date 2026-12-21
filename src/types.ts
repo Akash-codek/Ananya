@@ -53,6 +53,7 @@ export interface ChatApiRequest {
   localTime?: string;
   localDate?: string;
   timeZone?: string;
+  memories?: string[];
 }
 
 export interface ChatApiResponse {
@@ -65,6 +66,7 @@ export interface ChatApiResponse {
   isVoiceNote?: boolean;
   song?: SongDedication;
   actionTag?: SpecialAction;
+  memoryUpdates?: string[];
 }
 
 export type PresenceStatus =
