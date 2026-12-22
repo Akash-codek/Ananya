@@ -47,6 +47,8 @@ interface ProfileDrawerProps {
   mood: AanyaMood;
   onChangeMood: (mood: AanyaMood) => void;
   onToggleChupke: () => void;
+  adultMode: boolean;
+  onToggleAdultMode: () => void;
   userName: string;
   onChangeUserName: (name: string) => void;
   memories: string[];
@@ -80,6 +82,8 @@ export function ProfileDrawer({
   mood,
   onChangeMood,
   onToggleChupke,
+  adultMode,
+  onToggleAdultMode,
   userName,
   onChangeUserName,
   memories,
@@ -482,38 +486,73 @@ export function ProfileDrawer({
                 );
               })}
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={mood === 'secret'}
-              onClick={onToggleChupke}
-              className={`mt-2.5 w-full px-3 py-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                mood === 'secret'
-                  ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
-                  : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-medium flex items-center gap-1.5">
-                  <span>{SECRET_MOOD_META.emoji}</span>
-                  <span>{SECRET_MOOD_META.label} mode</span>
-                </div>
-                <p className="text-[11px] opacity-75 mt-0.5 truncate">
-                  Ultra-short 1–3 word replies &amp; excuses in chat &amp; calls
-                </p>
-              </div>
-              <span
-                className={`w-10 h-[22px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
-                  mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mood === 'secret'}
+                onClick={onToggleChupke}
+                className={`px-3 py-2.5 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  mood === 'secret'
+                    ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                    : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
                 }`}
               >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium flex items-center gap-1 whitespace-nowrap">
+                    <span>{SECRET_MOOD_META.emoji}</span>
+                    <span>{SECRET_MOOD_META.label}</span>
+                  </div>
+                  <p className="text-[10.5px] opacity-75 mt-0.5 truncate">
+                    Short replies
+                  </p>
+                </div>
                 <span
-                  className={`w-[18px] h-[18px] rounded-full bg-white shadow-sm transition-transform ${
-                    mood === 'secret' ? 'translate-x-[18px]' : 'translate-x-0'
+                  className={`w-8 h-[18px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                    mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
                   }`}
-                />
-              </span>
-            </button>
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                      mood === 'secret' ? 'translate-x-3.5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={adultMode}
+                onClick={onToggleAdultMode}
+                className={`px-3 py-2.5 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  adultMode
+                    ? 'bg-[#fff1f2] dark:bg-[#3b151e] border-[#e11d48] text-[#9f1239] dark:text-[#fda4af]'
+                    : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium flex items-center gap-1 whitespace-nowrap">
+                    <span>🔥</span>
+                    <span>Adult</span>
+                  </div>
+                  <p className="text-[10.5px] opacity-75 mt-0.5 truncate">
+                    Normal length
+                  </p>
+                </div>
+                <span
+                  className={`w-8 h-[18px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                    adultMode ? 'bg-[#e11d48]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+                  }`}
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                      adultMode ? 'translate-x-3.5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* About */}

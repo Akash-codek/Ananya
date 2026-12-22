@@ -1494,6 +1494,138 @@ function buildConversationSteps(messages: IncomingMessage[]) {
   return steps;
 }
 
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_DEFAULT_MODEL = 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free';
+
+function getOpenRouterApiKey(): string {
+  return (process.env.OPENROUTER_API_KEY || '').trim();
+}
+
+function getOpenRouterModel(): string {
+  return (process.env.OPENROUTER_MODEL || '').trim() || OPENROUTER_DEFAULT_MODEL;
+}
+
+function buildOpenRouterMessages(
+  systemInstruction: string,
+  messages: IncomingMessage[],
+  extraUserHint = ''
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+  const trimmed = messages.slice(-36);
+  const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+
+  for (const msg of trimmed) {
+    const safeText = msg.text.trim().slice(0, 1000);
+    if (!safeText && !msg.hasImage) continue;
+
+    let text =
+      msg.hasImage && safeText
+        ? `${safeText} [sent a cozy candid photo]`
+        : msg.hasImage
+          ? '[sent a cozy candid photo]'
+          : safeText;
+
+    if (msg.replyToText) {
+      text = `[Replying to: "${msg.replyToText.slice(0, 160)}"] ${text}`;
+    }
+
+    const role = msg.sender === 'user' ? 'user' : 'assistant';
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === role) {
+      prev.content += `\n${text}`;
+    } else {
+      turns.push({ role, content: text });
+    }
+  }
+
+  if (turns.length > 0 && turns[0].role === 'assistant') {
+    turns.unshift({ role: 'user', content: 'Hey Aanya' });
+  }
+
+  if (turns.length === 0) {
+    turns.push({ role: 'user', content: 'Hey Aanya!' });
+  }
+
+  if (extraUserHint) {
+    const last = turns[turns.length - 1];
+    if (last && last.role === 'user') {
+      last.content += `\n\n${extraUserHint}`;
+    } else {
+      turns.push({ role: 'user', content: extraUserHint });
+    }
+  }
+
+  return [{ role: 'system', content: systemInstruction }, ...turns];
+}
+
+async function callOpenRouterChat(params: {
+  systemInstruction: string;
+  messages: IncomingMessage[];
+  extraUserHint?: string;
+  timeoutMs?: number;
+}): Promise<{ replyText: string; extracted: string[] }> {
+  const apiKey = getOpenRouterApiKey();
+  if (!apiKey) {
+    throw new Error('OPENROUTER_API_KEY is not configured.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      'X-Title': 'Aanya',
+    };
+    const appUrl = (process.env.APP_URL || '').trim();
+    if (appUrl && /^https?:\/\//i.test(appUrl)) {
+      headers['HTTP-Referer'] = appUrl;
+    }
+
+    const response = await fetch(OPENROUTER_API_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: getOpenRouterModel(),
+        messages: buildOpenRouterMessages(
+          params.systemInstruction,
+          params.messages,
+          params.extraUserHint || ''
+        ),
+        temperature: 0.85,
+        max_tokens: 240,
+      }),
+      signal: controller.signal,
+    });
+
+    const rawBody = await response.text();
+    if (!response.ok) {
+      throw new Error(`OpenRouter HTTP ${response.status}`);
+    }
+
+    let parsedJson: {
+      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+    } | null = null;
+    try {
+      parsedJson = JSON.parse(rawBody);
+    } catch {
+      throw new Error('OpenRouter returned invalid JSON.');
+    }
+
+    const rawContent = parsedJson?.choices?.[0]?.message?.content;
+    const text = Array.isArray(rawContent)
+      ? rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
+      : typeof rawContent === 'string'
+        ? rawContent
+        : '';
+
+    const parsedReply = parseAndStripMemoryTags(text.trim());
+    return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function extractApiErrorStatus(err: unknown): number {
   if (typeof err === 'object' && err !== null) {
     const e = err as { status?: number; statusCode?: number; code?: number };
@@ -1743,6 +1875,9 @@ Return JSON with:
     let fallbackIsVoiceCall = false;
     let fallbackCustomPhotos: IncomingCustomPhoto[] = [];
     let fallbackSentPhotoIds: string[] = [];
+    let fallbackMessages: IncomingMessage[] = [];
+    let fallbackNormalSystemInstruction = '';
+    let fallbackActionHint = '';
 
     try {
       const body = req.body as {
@@ -1758,6 +1893,7 @@ Return JSON with:
         timeZone?: unknown;
         memories?: unknown;
         isVoiceCall?: unknown;
+        adultMode?: unknown;
         sessionId?: unknown;
         customPhotos?: unknown;
       };
@@ -1822,6 +1958,7 @@ Return JSON with:
       const mood: MoodKey = normalizeMood(body.mood);
       const sessionId = normalizeSessionId(body.sessionId);
       const isVoiceCall = Boolean(body.isVoiceCall);
+      const adultMode = Boolean(body.adultMode);
 
       const userName =
         typeof body.userName === 'string'
@@ -1857,6 +1994,7 @@ Return JSON with:
       fallbackIsVoiceCall = isVoiceCall;
       fallbackCustomPhotos = customPhotos;
       fallbackSentPhotoIds = sentPhotoIds;
+      fallbackMessages = messages;
 
       // Use client browser local time so Aanya knows if it's afternoon/evening/night where the user actually is
       const localHour =
@@ -1893,6 +2031,34 @@ Return JSON with:
         fallbackRecentAanyaTexts,
         lastUserText
       );
+      // Normal-length instruction used for OpenRouter (never ultra-short Chupke mode)
+      const normalMood: MoodKey = mood === 'secret' ? 'sweet' : mood;
+      const normalSystemInstruction =
+        mood === 'secret'
+          ? buildSystemInstruction(
+              normalMood,
+              userName,
+              timeOfDay,
+              fullTimeLabel,
+              localDateLabel,
+              memories,
+              !isPhotoRequest && action !== 'song' && !wantsVoiceNote,
+              fallbackRecentAanyaTexts,
+              lastUserText
+            )
+          : systemInstruction;
+      fallbackNormalSystemInstruction = normalSystemInstruction;
+      const openRouterActionHint =
+        action === 'shayari'
+          ? '[Special request: Share one original, heart-melting 2-line romantic Hinglish/Urdu-flavored shayari in Roman script (put a newline between the two couplet lines), followed by one short cute teasing question or reaction.]'
+          : action === 'dialogue'
+            ? '[Special request: Drop a playful, iconic-feeling Bollywood romantic dialogue in Roman Hinglish tailored sweetly to your partner, plus a cheeky one-line reaction like blushing or teasing.]'
+            : action === 'game'
+              ? '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night ice cream drive vs midnight horror movie marathon, or a cute secret question) and tease them to answer honestly.]'
+              : wantsVoiceNote
+                ? `[Context: Your partner wants to hear your voice! You are recording a quick, sweet, real Hinglish WhatsApp voice note right now (time of day: ${timeOfDay}). Write ONLY what you say aloud—keep it SHORT and snappy: 1 short warm sentence (6 to 14 words max) so it feels quick and natural. Plain spoken words ONLY—no asterisks, no stage directions, no emojis.]`
+                : '';
+      fallbackActionHint = openRouterActionHint;
 
       // 1) Handle keyword-matched photos (selfie or private) and general selfie requests
       if (isPhotoRequest) {
@@ -2048,7 +2214,72 @@ Return JSON with:
         }
       }
 
+      // 1b) If Adult mode is ON, route chat directly to OpenRouter with normal chat length and same 36-message context
+      if (adultMode && !isVoiceCall && action !== 'song' && getOpenRouterApiKey()) {
+        try {
+          const altResult = await callOpenRouterChat({
+            systemInstruction: normalSystemInstruction,
+            messages,
+            extraUserHint: openRouterActionHint,
+          });
+          if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
+            res.json({
+              reply: altResult.replyText,
+              actionTag: action,
+              isPhotoRequest: false,
+              isVoiceNote: wantsVoiceNote,
+              memoryUpdates: altResult.extracted,
+            });
+            return;
+          }
+        } catch (altErr) {
+          console.error('OpenRouter Adult mode error:', extractApiErrorMessage(altErr));
+        }
+
+        if (
+          hasAdultKeyword(lastUserText, fallbackLibrary) &&
+          customPhotos.some((p) => p.category === 'private')
+        ) {
+          res.json(
+            buildChatFallbackPayload({
+              library: fallbackLibrary,
+              userText: fallbackUserText,
+              mood: fallbackMood,
+              recentAanyaTexts: fallbackRecentAanyaTexts,
+              seed: fallbackSeed,
+              customPhotos: fallbackCustomPhotos,
+              sentPhotoIds: fallbackSentPhotoIds,
+              action: fallbackAction,
+              isVoiceNote: fallbackIsVoiceNote,
+              isVoiceCall: fallbackIsVoiceCall,
+            })
+          );
+          return;
+        }
+      }
+
       if (!process.env.GEMINI_API_KEY) {
+        if (!isVoiceCall && action !== 'song' && getOpenRouterApiKey()) {
+          try {
+            const altResult = await callOpenRouterChat({
+              systemInstruction: normalSystemInstruction,
+              messages,
+              extraUserHint: openRouterActionHint,
+            });
+            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
+              res.json({
+                reply: altResult.replyText,
+                actionTag: action,
+                isPhotoRequest: false,
+                isVoiceNote: wantsVoiceNote,
+                memoryUpdates: altResult.extracted,
+              });
+              return;
+            }
+          } catch (altErr) {
+            console.error('OpenRouter fallback error:', extractApiErrorMessage(altErr));
+          }
+        }
         if (
           !isVoiceCall &&
           !action &&
@@ -2221,6 +2452,28 @@ Return JSON with:
       const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
       const replyText = parsedReply.cleanText;
       if (!replyText || isModelRefusalText(replyText)) {
+        if (!isVoiceCall && getOpenRouterApiKey()) {
+          try {
+            const altResult = await callOpenRouterChat({
+              systemInstruction: normalSystemInstruction,
+              messages,
+              extraUserHint: openRouterActionHint,
+            });
+            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
+              res.json({
+                reply: altResult.replyText,
+                actionTag: action,
+                isPhotoRequest: false,
+                isVoiceNote: wantsVoiceNote,
+                memoryUpdates:
+                  altResult.extracted.length > 0 ? altResult.extracted : parsedReply.extracted,
+              });
+              return;
+            }
+          } catch (altErr) {
+            console.error('OpenRouter refusal fallback error:', extractApiErrorMessage(altErr));
+          }
+        }
         res.json({
           ...buildChatFallbackPayload({
             library: fallbackLibrary,
@@ -2254,6 +2507,33 @@ Return JSON with:
       const adultFallbackMatched =
         !fallbackIsVoiceCall && hasAdultKeyword(fallbackUserText, fallbackLibrary);
       if (isSafetyBlockError(rawMessage) || (adultFallbackMatched && !isApiKeyError(rawMessage))) {
+        if (
+          !fallbackIsVoiceCall &&
+          fallbackAction !== 'song' &&
+          getOpenRouterApiKey() &&
+          fallbackMessages.length > 0 &&
+          fallbackNormalSystemInstruction
+        ) {
+          try {
+            const altResult = await callOpenRouterChat({
+              systemInstruction: fallbackNormalSystemInstruction,
+              messages: fallbackMessages,
+              extraUserHint: fallbackActionHint,
+            });
+            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
+              res.json({
+                reply: altResult.replyText,
+                actionTag: fallbackAction,
+                isPhotoRequest: false,
+                isVoiceNote: fallbackIsVoiceNote,
+                memoryUpdates: altResult.extracted,
+              });
+              return;
+            }
+          } catch (altErr) {
+            console.error('OpenRouter error fallback failed:', extractApiErrorMessage(altErr));
+          }
+        }
         res.json(
           buildChatFallbackPayload({
             library: fallbackLibrary,

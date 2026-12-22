@@ -213,6 +213,14 @@ function loadInitialMood(): AanyaMood {
   return 'sweet';
 }
 
+function loadInitialAdultMode(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.adultMode) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function loadUserName(): string {
   try {
     return localStorage.getItem(STORAGE_KEYS.userName) || '';
@@ -282,6 +290,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
   const [isMuted, setIsMuted] = useState<boolean>(loadInitialMuted);
   const [mood, setMood] = useState<AanyaMood>(loadInitialMood);
+  const [adultMode, setAdultMode] = useState<boolean>(loadInitialAdultMode);
   const lastRegularMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
   const [userName, setUserName] = useState<string>(loadUserName);
   const [memories, setMemories] = useState<string[]>(() => loadInitialMemories(messages));
@@ -388,6 +397,18 @@ export default function App() {
 
   const handleToggleChupke = useCallback(() => {
     setMood((prev) => (prev === 'secret' ? lastRegularMoodRef.current : 'secret'));
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.adultMode, String(adultMode));
+    } catch {
+      // Ignore
+    }
+  }, [adultMode]);
+
+  const handleToggleAdultMode = useCallback(() => {
+    setAdultMode((prev) => !prev);
   }, []);
 
   useEffect(() => {
@@ -792,6 +813,7 @@ export default function App() {
             aiDescription,
           })),
           mood,
+          adultMode,
           userName: userName.trim(),
           memories: memoriesForTurn,
           action,
@@ -2222,40 +2244,73 @@ export default function App() {
                 );
               })}
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={mood === 'secret'}
-              onClick={handleToggleChupke}
-              className={`mt-2 w-full px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
-                mood === 'secret'
-                  ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
-                  : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap">
-                  <span>{SECRET_MOOD_META.emoji}</span>
-                  <span>{SECRET_MOOD_META.label} mode</span>
-                </div>
-                <p className="text-[11px] opacity-75 truncate">
-                  {mood === 'secret'
-                    ? 'ON · Ultra-short replies & excuses'
-                    : 'Ultra-short replies when parents nearby'}
-                </p>
-              </div>
-              <span
-                className={`w-9 h-[20px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
-                  mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mood === 'secret'}
+                onClick={handleToggleChupke}
+                className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  mood === 'secret'
+                    ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                    : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
                 }`}
               >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium flex items-center gap-1 whitespace-nowrap">
+                    <span>{SECRET_MOOD_META.emoji}</span>
+                    <span>{SECRET_MOOD_META.label}</span>
+                  </div>
+                  <p className="text-[10.5px] opacity-75 truncate">
+                    {mood === 'secret' ? 'ON · Short' : 'Short replies'}
+                  </p>
+                </div>
                 <span
-                  className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-                    mood === 'secret' ? 'translate-x-4' : 'translate-x-0'
+                  className={`w-8 h-[18px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                    mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
                   }`}
-                />
-              </span>
-            </button>
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                      mood === 'secret' ? 'translate-x-3.5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={adultMode}
+                onClick={handleToggleAdultMode}
+                className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  adultMode
+                    ? 'bg-[#fff1f2] dark:bg-[#3b151e] border-[#e11d48] text-[#9f1239] dark:text-[#fda4af]'
+                    : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium flex items-center gap-1 whitespace-nowrap">
+                    <span>🔥</span>
+                    <span>Adult</span>
+                  </div>
+                  <p className="text-[10.5px] opacity-75 truncate">
+                    {adultMode ? 'ON · Normal' : 'Normal length'}
+                  </p>
+                </div>
+                <span
+                  className={`w-8 h-[18px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                    adultMode ? 'bg-[#e11d48]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+                  }`}
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                      adultMode ? 'translate-x-3.5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* Interactive Indian Fun Actions */}
@@ -2632,6 +2687,19 @@ export default function App() {
                 >
                   {SECRET_MOOD_META.emoji} {SECRET_MOOD_META.label} · {mood === 'secret' ? 'ON' : 'OFF'}
                 </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={adultMode}
+                  onClick={handleToggleAdultMode}
+                  className={`px-2.5 py-1 rounded-full text-[12px] font-medium shrink-0 whitespace-nowrap border transition-colors cursor-pointer ${
+                    adultMode
+                      ? 'bg-[#fff1f2] dark:bg-[#3b151e] border-[#e11d48] text-[#9f1239] dark:text-[#fda4af]'
+                      : 'bg-white dark:bg-[#2a3942] border-[#e2e6ea] dark:border-[#364752] text-[#54656f] dark:text-[#aebac1]'
+                  }`}
+                >
+                  🔥 Adult · {adultMode ? 'ON' : 'OFF'}
+                </button>
               </div>
             </div>
           )}
@@ -2845,6 +2913,8 @@ export default function App() {
         mood={mood}
         onChangeMood={setMood}
         onToggleChupke={handleToggleChupke}
+        adultMode={adultMode}
+        onToggleAdultMode={handleToggleAdultMode}
         userName={userName}
         onChangeUserName={setUserName}
         memories={memories}

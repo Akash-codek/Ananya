@@ -19,6 +19,7 @@ export const STORAGE_KEYS = {
   customAvatar: 'aanya_custom_avatar_v1',
   customPhotos: 'aanya_custom_photos_v1',
   coupleScoreboard: 'aanya_couple_scoreboard_v1',
+  adultMode: 'aanya_adult_mode_v1',
 };
 
 function pickGreeting(options: string[]): string {

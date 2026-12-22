@@ -162,6 +162,7 @@ export interface ChatApiRequest {
   timeZone?: string;
   memories?: string[];
   isVoiceCall?: boolean;
+  adultMode?: boolean;
 }
 
 export type CustomPhotoCategory = 'selfie' | 'private';
