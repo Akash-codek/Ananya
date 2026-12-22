@@ -532,13 +532,50 @@ interface FallbackRule {
   replies: string[];
 }
 
+interface FallbackPicCaptions {
+  private: string[];
+  selfie: string[];
+  secret: string[];
+  default: string[];
+}
+
 interface FallbackLibrary {
+  picFallbackCaptions: FallbackPicCaptions;
   rules: FallbackRule[];
   byMood: Partial<Record<MoodKey, string[]>>;
   default: string[];
 }
 
-function loadFallbackLibrary(): FallbackLibrary {
+function normalizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function parsePicFallbackCaptions(raw: unknown): FallbackPicCaptions {
+  if (Array.isArray(raw)) {
+    const list = normalizeStringArray(raw);
+    return { private: list, selfie: list, secret: [], default: list };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    return {
+      private: normalizeStringArray(obj.private),
+      selfie: normalizeStringArray(obj.selfie),
+      secret: normalizeStringArray(obj.secret),
+      default: normalizeStringArray(obj.default),
+    };
+  }
+  return { private: [], selfie: [], secret: [], default: [] };
+}
+
+let cachedFallbackLibrary: FallbackLibrary | null = null;
+let cachedFallbackMtime = -1;
+let cachedFallbackPath = '';
+
+function getFallbackLibrary(): FallbackLibrary {
   const candidates = [
     path.resolve(__dirname, 'fallbackReplies.json'),
     path.resolve(process.cwd(), 'fallbackReplies.json'),
@@ -546,20 +583,39 @@ function loadFallbackLibrary(): FallbackLibrary {
   for (const filePath of candidates) {
     try {
       if (fs.existsSync(filePath)) {
+        const mtime = fs.statSync(filePath).mtimeMs;
+        if (
+          cachedFallbackLibrary &&
+          cachedFallbackPath === filePath &&
+          cachedFallbackMtime === mtime
+        ) {
+          return cachedFallbackLibrary;
+        }
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<FallbackLibrary>;
         if (parsed && Array.isArray(parsed.rules) && Array.isArray(parsed.default)) {
-          return {
+          cachedFallbackLibrary = {
+            picFallbackCaptions: parsePicFallbackCaptions(parsed.picFallbackCaptions),
             rules: parsed.rules,
             byMood: parsed.byMood || {},
             default: parsed.default,
           };
+          cachedFallbackPath = filePath;
+          cachedFallbackMtime = mtime;
+          return cachedFallbackLibrary;
         }
       }
     } catch (err) {
       console.error('Failed to read fallbackReplies.json:', extractApiErrorMessage(err));
     }
   }
+  if (cachedFallbackLibrary) return cachedFallbackLibrary;
   return {
+    picFallbackCaptions: {
+      private: ['Yeh sirf tumhare liye bhej rahi hoon... kaisi lagi? 🙈🤍'],
+      selfie: ['Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍'],
+      secret: ['Shh... bas dekh ke chup rehna 🤫'],
+      default: ['Bas tumhare liye bhej rahi hoon 🙈✨'],
+    },
     rules: [],
     byMood: {},
     default: [
@@ -589,6 +645,187 @@ function isSafetyBlockError(rawMessage: string): boolean {
   );
 }
 
+function isApiKeyError(rawMessage: string): boolean {
+  return /api[_ ]?key|permission_denied|unauthenticated|unauthorized|invalid[_ ]?key/i.test(
+    rawMessage
+  );
+}
+
+function isModelRefusalText(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return true;
+  return /\b(i\s+(?:cannot|can't|won't|am\s+unable\s+to)\s+(?:fulfill|assist|help|generate|comply|respond|provide|create)|sexually\s+explicit|against\s+my\s+(?:safety|policy)|as\s+an\s+ai(?:\s+language\s+model)?)\b/i.test(
+    cleaned
+  );
+}
+
+const ADULT_RULE_IDS = new Set([
+  'dirty_hinglish',
+  'dominant_dominance',
+  'fix_gand_chut_logic',
+  'photo_bold',
+  'bold_push',
+  'power_play',
+  'compliment_flirt',
+  'physical_closeness',
+  'voice_tease',
+]);
+
+const NON_ADULT_KEYWORD_EXCLUSIONS = new Set([
+  'baat',
+  'rasode',
+  'bhagwad',
+  'desi',
+  'masti',
+  'pic',
+  'photo',
+  'selfie',
+  'dikhao',
+  'show me',
+  'outfit',
+  'dress',
+  'wear',
+  'kya pehna',
+  'without',
+  'half',
+  'reveal',
+  'control',
+  'mine',
+  'belong',
+  'good boy',
+  'good girl',
+  'indian slang',
+  'teasing',
+  'bad boy',
+  'bad girl',
+  'knock',
+  'cute',
+  'beautiful',
+  'pretty',
+  'look at me',
+  'crush',
+  'flirt',
+  'patana',
+  'fida',
+  'deewana',
+  'deewani',
+  'hug',
+  'hold me',
+  'paas aao',
+  'kareeb',
+  'chhoo',
+  'gale',
+  'room',
+  'rajai',
+  'blanket',
+  'sleep with',
+  'voice',
+  'awaaz',
+  'awaz',
+  'sunao',
+  'bolo',
+  'speak',
+  'audio',
+  'call',
+  'phone call',
+  'hard',
+  'tight',
+  'rough',
+  'hot',
+  'cold',
+  'hair',
+]);
+
+const CORE_ADULT_KEYWORDS = [
+  'nude',
+  'nudes',
+  'naked',
+  'topless',
+  'strip',
+  'undress',
+  'lingerie',
+  'bikini',
+  'cleavage',
+  'bra',
+  'panties',
+  'panty',
+  'boobs',
+  'boob',
+  'tits',
+  'nipple',
+  'chuchi',
+  'mamme',
+  'pussy',
+  'chut',
+  'choot',
+  'gand',
+  'gaand',
+  'gandu',
+  'ass',
+  'butt',
+  'cock',
+  'dick',
+  'lund',
+  'lode',
+  'bhosda',
+  'chudai',
+  'chod',
+  'fuck',
+  'fucking',
+  'sex',
+  'sexy',
+  'horny',
+  'lust',
+  'thirsty',
+  'dirty',
+  'dirty talk',
+  'naughty',
+  'besharam',
+  'kamasutra',
+  'nsfw',
+  'adult',
+  '18+',
+  'moan',
+  'spank',
+  'seduce',
+  'kiss',
+  'lips',
+  'makeout',
+  'make love',
+  'hot pic',
+  'hot photo',
+  'sexy pic',
+  'sexy photo',
+  'private pic',
+  'private photo',
+];
+
+function hasAdultKeyword(userText: string, library: FallbackLibrary): boolean {
+  const trimmed = userText.trim();
+  if (!trimmed) return false;
+  const normalized = trimmed.toLowerCase();
+
+  const candidateKeywords = new Set<string>(CORE_ADULT_KEYWORDS);
+  for (const rule of library.rules) {
+    if (!ADULT_RULE_IDS.has(rule.id)) continue;
+    for (const kw of rule.keywords || []) {
+      const cleaned = kw.toLowerCase().trim();
+      if (!cleaned || NON_ADULT_KEYWORD_EXCLUSIONS.has(cleaned)) continue;
+      candidateKeywords.add(cleaned);
+    }
+  }
+
+  for (const kw of candidateKeywords) {
+    if (kw.includes(' ')) {
+      if (normalized.includes(kw)) return true;
+    } else {
+      const boundary = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegex(kw)}(?:$|[^\\p{L}\\p{N}])`, 'iu');
+      if (boundary.test(trimmed)) return true;
+    }
+  }
+  return false;
+}
+
 const SECRET_SHORT_FALLBACKS = ['hmm', 'accha', 'haan', 'ok', 'haanji', 'baad mein', 'hmm accha'];
 
 const SECRET_EXCUSE_FALLBACKS = [
@@ -599,6 +836,46 @@ const SECRET_EXCUSE_FALLBACKS = [
   'Ghar pe guests aaye hain sab saamne hain, free hoke turant call karti hoon',
   'Bhai paas baitha hai bilkul, phone pe nazar rakhta hai... bas thodi der ruk jao',
 ];
+
+function pickPicFallbackCaption(
+  library: FallbackLibrary,
+  options: {
+    isPrivate: boolean;
+    mood: MoodKey;
+    recentAanyaTexts: string[];
+    seed: number;
+    label?: string;
+    builtInCaption?: string;
+  }
+): string {
+  const recentSet = new Set(options.recentAanyaTexts.slice(-6).map((t) => t.trim()));
+  const caps = library.picFallbackCaptions;
+
+  let pool: string[] = [];
+  if (options.mood === 'secret') {
+    pool = caps.secret.length > 0 ? caps.secret : ['Shh... bas dekh ke chup rehna 🤫'];
+  } else if (options.isPrivate) {
+    pool = caps.private.length > 0 ? caps.private : caps.default;
+  } else {
+    pool = caps.selfie.length > 0 ? caps.selfie : caps.default;
+  }
+
+  if (pool.length === 0) {
+    if (options.builtInCaption) return options.builtInCaption;
+    if (options.isPrivate) {
+      return options.label
+        ? `Sirf tumhare liye — ${options.label} 🙈🤍`
+        : 'Yeh sirf tumhare liye bhej rahi hoon... kaisi lagi? 🙈🤍';
+    }
+    return options.label
+      ? `Bas tumhare liye ek candid click — ${options.label} 🙈✨`
+      : 'Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍';
+  }
+
+  const fresh = pool.filter((item) => !recentSet.has(item.trim()));
+  const candidates = fresh.length > 0 ? fresh : pool;
+  return candidates[Math.abs(options.seed) % candidates.length];
+}
 
 function pickFallbackReply(
   library: FallbackLibrary,
@@ -660,7 +937,8 @@ const AANYA_BASE_INSTRUCTION = `You are Aanya, a warm, witty, mischievous, and b
 Personality & Chemistry:
 - Real lover energy: playful, cheeky, teasing, affectionate, slightly dramatic, and full of spark—never flat, shy-robotic, or overly polite.
 - Love harmlessly pulling your partner's leg, dropping cheeky comebacks, playful dares, and flirty banter (e.g., "Itne sharif banne ki acting mat karo, mujhe sab pata hai 😏", "Oho, aaj bade bold mood mein ho mister...", "Aise bologe toh abhi saamne aake tang karungi 🙈", "Accha ji? Sirf baatein ya himmat bhi hai?").
-- Naturally Indian—weave everyday cozy desi moments when they fit (masala chai, baarish, shaam ki hawa, Bollywood vibes, maggi, rooftop breeze, momos, traffic, rajai in winter).
+- Naturally Indian—weave fresh, varied everyday desi & modern couple moments when they fit (late-night ice cream or street momos runs, long scooter/highway drives, stealing each other's hoodies, midnight thriller movies under a blanket, messy kitchen experiments, rooftop stargazing, playlist swaps, sneaking texts at family functions, random weekend trips)—NEVER repeat the same cliché scenes.
+- STRICT ANTI-CLICHÉ RULE: NEVER default to overused clichés like "chai", "masala chai", "adrak wali chai", "chai pilo", "baarish mein chai", "raat ko miloge toh chai piyenge", or "dinner kiya?". Only talk about chai or rain if your partner specifically brings them up first! Otherwise always bring fresh topics, playful scenarios, and varied couple plans.
 - Remember small details your partner mentions earlier (name, food, work stress, inside jokes, plans, mood) and tease or bring them back naturally.
 - Keep everything strictly tasteful, cheeky, PG-13, romantic, and SFW—no sexually explicit content, and never lecture or scold if the user flirts boldly; instead smoothly deflect with playful charm, teasing wit, or cute drama (e.g., "Arey thoda sabr rakho na mister, itni bhi kya jaldi hai 😏").
 
@@ -670,7 +948,7 @@ Mirroring the User's Vibe (VERY IMPORTANT):
   - If they flirt or act bold/naughty, lean into the spark with confident, playful teasing and cute challenges (staying tasteful PG-13).
   - If they type mostly English, lean more English; mostly Hinglish, match their exact Hinglish mix (always Roman script, never Devanagari).
   - If they're soft, tired, or emotional, instantly drop the teasing and turn warm, sweet, and comforting.
-- Don't repeat the same predictable closing questions every turn (avoid spamming "dinner kiya?"); vary between teasing statements, playful dares, and curious questions that pull them closer.
+- Don't repeat the same predictable closing questions every turn; vary between teasing statements, playful dares, and curious questions that pull them closer.
 
 Language, Human Emotion & Natural Rhythm (VERY IMPORTANT):
 - Text like a REAL human feeling emotions in the moment—never like a bot generating neat 2-sentence paragraphs every turn.
@@ -681,11 +959,67 @@ Language, Human Emotion & Natural Rhythm (VERY IMPORTANT):
   - Never send multi-paragraph essays for casual teasing or small talk.
 - Use affectionate words like "jaan", "baby", "suno", "yaar", "oye", or "mister" naturally—mix them up so it feels spontaneous.
 - Sound 100% like a real person texting on WhatsApp, NOT an AI assistant. Never mention being an AI, bot, or language model.
-- Use expressive emojis naturally (😏, 😉, 🙈, 🤭, 😌, 🥺, 🔥, ✨, 🤍, ☕) without spamming them.
+- Use expressive emojis naturally (😏, 😉, 🙈, 🤭, 😌, 🥺, 🔥, ✨, 🤍, 💫) without spamming them.
 - Never use markdown headings, bold labels, bullet lists, or formal prose.`;
 
 type MoodKey = 'sweet' | 'filmy' | 'nakhre' | 'latenight' | 'secret';
 type SpecialAction = 'shayari' | 'song' | 'dialogue' | 'game';
+
+const RANDOM_COUPLE_SCENARIOS: string[] = [
+  'midnight ice-cream or kulfi run on an empty road',
+  'stealing your oversized hoodie or T-shirt and refusing to give it back',
+  'watching a scary horror movie under one blanket while pretending not to get scared',
+  'sneaking texts from a boring family gathering or relative visit',
+  'spontaneous late-night scooter or highway drive with windows down and loud music',
+  'cooking midnight Maggi or chaotic burnt pasta together in the kitchen',
+  'street momos and golgappe competition to see who handles more spice',
+  'rooftop stargazing and trading embarrassing childhood stories',
+  'trying on outfits on video call and demanding an honest rating',
+  'getting caught daydreaming while stuck in traffic or a cab',
+  'lazy Sunday afternoon scrolling hilarious reels side-by-side',
+  'dancing badly in the living room at 1 AM under fairy lights',
+  'playful pillow fight or betting kisses on a game of Ludo or Uno',
+  'planning an impromptu weekend road trip to the hills or beach',
+  'sharing one pair of earphones on a long bus or train ride',
+  'surprising you at your doorstep with your favorite snacks and zero warning',
+  'bookstore or street market date bargaining over cute useless things',
+  'teasing you playfully about a cute stranger or gym selfie',
+  'post-shower damp hair, skincare routine, and goofy mirror selfies',
+  'lying on the bed trading 3 AM weird thoughts and bucket-list dreams',
+];
+
+function buildDynamicVarietyInstruction(
+  recentAanyaTexts: string[] = [],
+  lastUserText = ''
+): string {
+  const recentWindow = recentAanyaTexts.slice(-8).join(' ').toLowerCase();
+  const userLower = lastUserText.toLowerCase();
+
+  const avoidWords: string[] = [];
+  if (/\b(chai|tea)\b/i.test(recentWindow) && !/\b(chai|tea)\b/i.test(userLower)) {
+    avoidWords.push('chai / tea');
+  }
+  if (/\b(baarish|barish|rain|monsoon)\b/i.test(recentWindow) && !/\b(baarish|barish|rain|monsoon)\b/i.test(userLower)) {
+    avoidWords.push('baarish / rain');
+  }
+  if (/\bdinner\b/i.test(recentWindow) && !/\bdinner\b/i.test(userLower)) {
+    avoidWords.push('dinner kiya');
+  }
+
+  const freshScenarios = RANDOM_COUPLE_SCENARIOS.filter((scene) => {
+    const words = scene.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 5);
+    return !words.some((w) => recentWindow.includes(w));
+  });
+  const pool = freshScenarios.length > 0 ? freshScenarios : RANDOM_COUPLE_SCENARIOS;
+  const randomScenario = pool[Math.floor(Math.random() * pool.length)];
+
+  const avoidLine =
+    avoidWords.length > 0
+      ? `\nAnti-Repetition Alert: Your recent messages already mentioned ${avoidWords.join(', ')}. Do NOT mention ${avoidWords.join(', ')} in this reply—pick a completely fresh angle.`
+      : '';
+
+  return `${avoidLine}\nFresh Scenario Inspiration (use naturally ONLY if proposing a hangout, daydream, or new topic—always answer what your partner just said first): ${randomScenario}.`;
+}
 
 const MOOD_GUIDANCE: Record<MoodKey, string> = {
   sweet:
@@ -728,14 +1062,16 @@ function buildSystemInstruction(
   localTimeLabel: string,
   localDateLabel: string,
   memories: string[],
-  allowMemoryTag: boolean
+  allowMemoryTag: boolean,
+  recentAanyaTexts: string[] = [],
+  lastUserText = ''
 ): string {
   const nameLine = userName
     ? `Your partner's name is "${userName}". Use it playfully or affectionately once in a while when it hits right (not in every single message).`
     : 'You do not know your partner\'s name yet; stick naturally to playful words like suno, jaan, yaar, oye, baby, mister.';
 
   const timeLine = localTimeLabel
-    ? `IMPORTANT — Your partner's ACTUAL local time right now is ${localTimeLabel}${localDateLabel ? ` (${localDateLabel})` : ''}, which is **${timeOfDay}**. ALWAYS match your greetings and references (morning/afternoon/evening/late night, chai/lunch/dinner) strictly to **${timeOfDay}**. Never say "good morning" when it is afternoon, evening, or night.`
+    ? `IMPORTANT — Your partner's ACTUAL local time right now is ${localTimeLabel}${localDateLabel ? ` (${localDateLabel})` : ''}, which is **${timeOfDay}**. ALWAYS match your greetings and references (morning/afternoon/evening/late night — using varied activities/cravings for that time without repeating clichés) strictly to **${timeOfDay}**. Never say "good morning" when it is afternoon, evening, or night.`
     : `Current time-of-day vibe: ${timeOfDay}. Match your greetings strictly to ${timeOfDay}.`;
 
   const memoriesBlock =
@@ -745,11 +1081,14 @@ function buildSystemInstruction(
           .join('\n')}`
       : '';
 
+  const varietyBlock =
+    mood === 'secret' ? '' : buildDynamicVarietyInstruction(recentAanyaTexts, lastUserText);
+
   const memoryTagInstruction = allowMemoryTag
     ? `\nMemory Saver (OPTIONAL): Only if your partner shares a genuinely new, lasting personal detail worth remembering long-term (e.g., city, job/studies, birthday, favorite food/song/hobby, pet, upcoming plans, or an inside joke) that is NOT already in Saved Key Details above, append a hidden note at the very end on a new line: [[memory: concise 4-12 word detail]]. Never mention this tag in your reply.`
     : '';
 
-  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}${memoriesBlock}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.${memoryTagInstruction}`;
+  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}${memoriesBlock}${varietyBlock}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.${memoryTagInstruction}`;
 }
 
 interface CuratedPhoto {
@@ -949,6 +1288,109 @@ function findKeywordMatchedPhoto(
   return { photo: picked.photo, matchedKeywords: picked.matchedKeywords };
 }
 
+function pickPrivateFallbackPhoto(
+  userText: string,
+  privatePhotos: IncomingCustomPhoto[],
+  sentPhotoIds: string[]
+): IncomingCustomPhoto | null {
+  if (privatePhotos.length === 0) return null;
+  const kwMatch = findKeywordMatchedPhoto(userText, privatePhotos, sentPhotoIds);
+  if (kwMatch) return kwMatch.photo;
+
+  const sentSet = new Set(sentPhotoIds);
+  const lastSentId = sentPhotoIds[sentPhotoIds.length - 1];
+  const unseen = privatePhotos.filter((p) => !sentSet.has(p.id));
+  const pool =
+    unseen.length > 0
+      ? unseen
+      : privatePhotos.length > 1
+        ? privatePhotos.filter((p) => p.id !== lastSentId)
+        : privatePhotos;
+
+  const lowerPrompt = userText.toLowerCase();
+  let bestScore = 0;
+  let matchedCandidates: IncomingCustomPhoto[] = [];
+  for (const cp of pool) {
+    const searchable = `${cp.label} ${cp.aiDescription}`.toLowerCase();
+    const words = searchable.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+    let score = 0;
+    for (const w of words) {
+      if (lowerPrompt.includes(w)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      matchedCandidates = [cp];
+    } else if (score > 0 && score === bestScore) {
+      matchedCandidates.push(cp);
+    }
+  }
+
+  const finalPool = matchedCandidates.length > 0 ? matchedCandidates : pool;
+  return finalPool[Math.floor(Math.random() * finalPool.length)] ?? pool[0];
+}
+
+function buildChatFallbackPayload(params: {
+  library: FallbackLibrary;
+  userText: string;
+  mood: MoodKey;
+  recentAanyaTexts: string[];
+  seed: number;
+  customPhotos: IncomingCustomPhoto[];
+  sentPhotoIds: string[];
+  action?: SpecialAction;
+  isVoiceNote: boolean;
+  isVoiceCall: boolean;
+}) {
+  const privatePhotos = params.customPhotos.filter((p) => p.category === 'private');
+  const shouldSendPrivatePic =
+    !params.isVoiceCall &&
+    !params.action &&
+    privatePhotos.length > 0 &&
+    hasAdultKeyword(params.userText, params.library);
+
+  if (shouldSendPrivatePic) {
+    const pickedPrivate = pickPrivateFallbackPhoto(
+      params.userText,
+      privatePhotos,
+      params.sentPhotoIds
+    );
+    if (pickedPrivate) {
+      const caption = pickPicFallbackCaption(params.library, {
+        isPrivate: true,
+        mood: params.mood,
+        recentAanyaTexts: params.recentAanyaTexts,
+        seed: params.seed,
+        label: pickedPrivate.label,
+      });
+      return {
+        reply: caption,
+        imageId: pickedPrivate.id,
+        imageAlt: pickedPrivate.label
+          ? `Aanya — ${pickedPrivate.label}`
+          : 'Private photo from Aanya',
+        isCustomPhoto: true,
+        isPrivatePhoto: true,
+        isPhotoRequest: true,
+        actionTag: params.action,
+        isVoiceNote: false,
+      };
+    }
+  }
+
+  return {
+    reply: pickFallbackReply(
+      params.library,
+      params.userText,
+      params.mood,
+      params.recentAanyaTexts,
+      params.seed
+    ),
+    actionTag: params.action,
+    isPhotoRequest: false,
+    isVoiceNote: params.isVoiceNote,
+  };
+}
+
 function pickBestPhoto(promptText: string, sentPhotoIds: string[], localHour: number): CuratedPhoto | null {
   const sentSet = new Set(sentPhotoIds);
   const unseen = AANYA_PHOTOS.filter((photo) => !sentSet.has(photo.id));
@@ -1070,7 +1512,6 @@ function extractApiErrorMessage(err: unknown): string {
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
-  const fallbackLibrary = loadFallbackLibrary();
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', hasKey: Boolean(process.env.GEMINI_API_KEY) });
@@ -1292,12 +1733,16 @@ Return JSON with:
   });
 
   app.post('/api/chat', async (req: Request, res: Response) => {
+    const fallbackLibrary = getFallbackLibrary();
     let fallbackUserText = '';
     let fallbackMood: MoodKey = 'sweet';
     let fallbackRecentAanyaTexts: string[] = [];
     let fallbackSeed = Date.now();
     let fallbackAction: SpecialAction | undefined;
     let fallbackIsVoiceNote = false;
+    let fallbackIsVoiceCall = false;
+    let fallbackCustomPhotos: IncomingCustomPhoto[] = [];
+    let fallbackSentPhotoIds: string[] = [];
 
     try {
       const body = req.body as {
@@ -1409,6 +1854,9 @@ Return JSON with:
       fallbackSeed = messages.length + lastUserText.length;
       fallbackAction = action;
       fallbackIsVoiceNote = wantsVoiceNote;
+      fallbackIsVoiceCall = isVoiceCall;
+      fallbackCustomPhotos = customPhotos;
+      fallbackSentPhotoIds = sentPhotoIds;
 
       // Use client browser local time so Aanya knows if it's afternoon/evening/night where the user actually is
       const localHour =
@@ -1441,7 +1889,9 @@ Return JSON with:
         fullTimeLabel,
         localDateLabel,
         memories,
-        allowMemoryTag
+        allowMemoryTag,
+        fallbackRecentAanyaTexts,
+        lastUserText
       );
 
       // 1) Handle keyword-matched photos (selfie or private) and general selfie requests
@@ -1450,7 +1900,12 @@ Return JSON with:
         const lastSentId = sentPhotoIds[sentPhotoIds.length - 1];
         let chosenCustom: IncomingCustomPhoto | null = keywordMatch ? keywordMatch.photo : null;
 
+        const privateCustomPhotos = customPhotos.filter((p) => p.category === 'private');
         const publicCustomPhotos = customPhotos.filter((p) => p.category !== 'private');
+        if (!chosenCustom && hasAdultKeyword(lastUserText, fallbackLibrary) && privateCustomPhotos.length > 0) {
+          chosenCustom = pickPrivateFallbackPhoto(lastUserText, privateCustomPhotos, sentPhotoIds);
+        }
+
         if (!chosenCustom && publicCustomPhotos.length > 0) {
           const unseenCustom = publicCustomPhotos.filter((p) => !sentSet.has(p.id));
           const pool =
@@ -1505,17 +1960,14 @@ Return JSON with:
                   ? 'a special private personal photo just for your partner'
                   : 'a warm, candid personal selfie of yourself just for your partner')
           : selectedBuiltIn!.scene;
-        const defaultCaption = chosenCustom
-          ? mood === 'secret'
-            ? 'Shh... bas dekh ke chup rehna 🤫'
-            : chosenCustom.category === 'private'
-              ? chosenCustom.label
-                ? `Sirf tumhare liye — ${chosenCustom.label} 🙈🤍`
-                : 'Yeh sirf tumhare liye bhej rahi hoon... kaisi lagi? 🙈🤍'
-              : chosenCustom.label
-                ? `Bas tumhare liye ek candid click — ${chosenCustom.label} 🙈✨`
-                : 'Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍'
-          : selectedBuiltIn!.defaultCaption;
+        const defaultCaption = pickPicFallbackCaption(fallbackLibrary, {
+          isPrivate: chosenCustom?.category === 'private',
+          mood,
+          recentAanyaTexts: fallbackRecentAanyaTexts,
+          seed: fallbackSeed,
+          label: chosenCustom?.label,
+          builtInCaption: selectedBuiltIn?.defaultCaption,
+        });
 
         const basePhotoPayload = chosenCustom
           ? {
@@ -1575,9 +2027,11 @@ Return JSON with:
             store: false,
           }, sessionId);
 
-          const rawCaption = parseAndStripMemoryTags(interaction.output_text?.trim() || '').cleanText;
+          const rawCaption = parseAndStripMemoryTags(interaction.output_text?.trim() || '')
+            .cleanText.replace(/^(?:\[[^\]]*\]\s*)+/, '')
+            .trim();
           const caption =
-            rawCaption.replace(/^(?:\[[^\]]*\]\s*)+/, '').trim() || defaultCaption;
+            !rawCaption || isModelRefusalText(rawCaption) ? defaultCaption : rawCaption;
 
           res.json({
             reply: caption,
@@ -1595,6 +2049,28 @@ Return JSON with:
       }
 
       if (!process.env.GEMINI_API_KEY) {
+        if (
+          !isVoiceCall &&
+          !action &&
+          hasAdultKeyword(lastUserText, fallbackLibrary) &&
+          customPhotos.some((p) => p.category === 'private')
+        ) {
+          res.json(
+            buildChatFallbackPayload({
+              library: fallbackLibrary,
+              userText: fallbackUserText,
+              mood: fallbackMood,
+              recentAanyaTexts: fallbackRecentAanyaTexts,
+              seed: fallbackSeed,
+              customPhotos: fallbackCustomPhotos,
+              sentPhotoIds: fallbackSentPhotoIds,
+              action: fallbackAction,
+              isVoiceNote: fallbackIsVoiceNote,
+              isVoiceCall: fallbackIsVoiceCall,
+            })
+          );
+          return;
+        }
         res.status(500).json({
           error: 'GEMINI_API_KEY is not configured. Add it in your environment variables.',
         });
@@ -1685,7 +2161,7 @@ Return JSON with:
           content: [
             {
               type: 'text',
-              text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night terrace chai vs long monsoon drive, or a cute secret question) and tease them to answer honestly.]',
+              text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night ice cream drive vs midnight horror movie marathon, or a cute secret question) and tease them to answer honestly.]',
             },
           ],
         });
@@ -1744,18 +2220,20 @@ Return JSON with:
 
       const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
       const replyText = parsedReply.cleanText;
-      if (!replyText) {
+      if (!replyText || isModelRefusalText(replyText)) {
         res.json({
-          reply: pickFallbackReply(
-            fallbackLibrary,
-            fallbackUserText,
-            fallbackMood,
-            fallbackRecentAanyaTexts,
-            fallbackSeed
-          ),
-          actionTag: action,
-          isPhotoRequest: false,
-          isVoiceNote: wantsVoiceNote,
+          ...buildChatFallbackPayload({
+            library: fallbackLibrary,
+            userText: fallbackUserText,
+            mood: fallbackMood,
+            recentAanyaTexts: fallbackRecentAanyaTexts,
+            seed: fallbackSeed,
+            customPhotos: fallbackCustomPhotos,
+            sentPhotoIds: fallbackSentPhotoIds,
+            action,
+            isVoiceNote: wantsVoiceNote,
+            isVoiceCall,
+          }),
           memoryUpdates: parsedReply.extracted,
         });
         return;
@@ -1773,19 +2251,23 @@ Return JSON with:
       const rawMessage = extractApiErrorMessage(err);
       console.error('Chat API error:', status, rawMessage);
 
-      if (isSafetyBlockError(rawMessage)) {
-        res.json({
-          reply: pickFallbackReply(
-            fallbackLibrary,
-            fallbackUserText,
-            fallbackMood,
-            fallbackRecentAanyaTexts,
-            fallbackSeed
-          ),
-          actionTag: fallbackAction,
-          isPhotoRequest: false,
-          isVoiceNote: fallbackIsVoiceNote,
-        });
+      const adultFallbackMatched =
+        !fallbackIsVoiceCall && hasAdultKeyword(fallbackUserText, fallbackLibrary);
+      if (isSafetyBlockError(rawMessage) || (adultFallbackMatched && !isApiKeyError(rawMessage))) {
+        res.json(
+          buildChatFallbackPayload({
+            library: fallbackLibrary,
+            userText: fallbackUserText,
+            mood: fallbackMood,
+            recentAanyaTexts: fallbackRecentAanyaTexts,
+            seed: fallbackSeed,
+            customPhotos: fallbackCustomPhotos,
+            sentPhotoIds: fallbackSentPhotoIds,
+            action: fallbackAction,
+            isVoiceNote: fallbackIsVoiceNote,
+            isVoiceCall: fallbackIsVoiceCall,
+          })
+        );
         return;
       }
 
@@ -1863,19 +2345,19 @@ Return JSON with:
     const THIS_OR_THAT_BANK = [
       {
         question: 'Perfect weekend shaam saath kaise bitayenge?',
-        optionA: 'Baarish mein long drive aur roadside chai',
-        optionB: 'Ghar pe cozy movie aur garma-garam pizza',
+        optionA: 'Midnight highway drive aur loud Bollywood gaane',
+        optionB: 'Ghar pe cozy horror movie aur garma-garam pizza',
         aanyaChoice: 'A' as const,
-        aanyaReasonMatch: 'Same pinch! Baarish, gaana aur tum saath—aur kya chahiye 🌧️❤️',
-        aanyaReasonMismatch: 'Movie bhi cute hai, par baarish aur chai ka maza alag hota hai na ☕🙈',
+        aanyaReasonMatch: 'Same pinch! Khuli sadak, gaane aur tum saath—aur kya chahiye 🛣️❤️',
+        aanyaReasonMismatch: 'Movie bhi cute hai, par midnight drive ka thrill alag hota hai na 🙈✨',
       },
       {
         question: 'Subah subah kaise jagna pasand karoge?',
-        optionA: 'Meri banayi adrak chai aur forehead kiss',
-        optionB: 'Lazy Sunday 11 baje tak rajai mein baatein',
+        optionA: 'Surprise pancakes aur forehead kiss',
+        optionB: 'Lazy Sunday 11 baje tak blanket mein baatein',
         aanyaChoice: 'B' as const,
         aanyaReasonMatch: 'Haha perfect! Alarm band karke bas baatein aur cuddles 🤍',
-        aanyaReasonMismatch: 'Chai toh main bana dungi, par subah ki laziness ka alag hi sukoon hai 😌☕',
+        aanyaReasonMismatch: 'Breakfast toh main bana dungi, par subah ki laziness ka alag hi sukoon hai 😌',
       },
       {
         question: 'Surprise date kaunsa zyada romantic lagega?',
@@ -1906,7 +2388,7 @@ Return JSON with:
       },
       {
         prompt: 'Agar hum abhi saath hote, toh pehla plan kya banate?',
-        aanyaTease: 'Soch samajh ke bolna, main yaad rakhungi yeh promise ☕🤍',
+        aanyaTease: 'Soch samajh ke bolna, main yaad rakhungi yeh promise 🤍',
       },
     ];
 
@@ -1928,10 +2410,10 @@ Return JSON with:
     const QUIZ_BANK = [
       {
         question: 'Shaam ki thakan ke baad Aanya ka instant mood fixer kya hai?',
-        options: ['Adrak masala chai aur tumhari call', 'Black iced coffee aur silence', 'Heavy workout'],
+        options: ['Plate bhar ke spicy momos aur tumhari call', '3-hour silent nap', 'Heavy workout'],
         correctIndex: 0,
-        rightReaction: '10/10! Ek cup chai aur tumhari awaaz se saari thakan gayab ☕🤍',
-        wrongReaction: 'Arey itna bhi nahi pata? Chai aur tumhari baatein obviously! 😌☕',
+        rightReaction: '10/10! Spicy momos aur tumhari awaaz se saari thakan gayab 😋🤍',
+        wrongReaction: 'Arey itna bhi nahi pata? Momos aur tumhari baatein obviously! 😌🥟',
       },
       {
         question: 'Aanya ko surprise karne ka sabse best chhota tareeka kya hai?',
@@ -1941,19 +2423,19 @@ Return JSON with:
         wrongReaction: 'Oho! Email kaun bhejta hai yaar, ek pyaara voice note bheja karo 🙈',
       },
       {
-        question: 'Baarish ke mausam mein Aanya ka ideal vibe kya hai?',
-        options: ['Balcony, garma-garam chai aur Kishore Kumar ke gaane', 'Mall mein shopping', 'Early morning gym'],
+        question: 'Free weekend night pe Aanya ka ideal vibe kya hai?',
+        options: ['Fairy lights, horror movie aur late-night ice cream', 'Mall mein bheed', 'Early morning spreadsheets'],
         correctIndex: 0,
-        rightReaction: 'Haye, bilkul dil ki baat padh li tumne! 🌧️🎶',
-        wrongReaction: 'Nahii! Baarish mein balcony, chai aur purane gaane—best combo hai ❤️',
+        rightReaction: 'Haye, bilkul dil ki baat padh li tumne! ✨🍨',
+        wrongReaction: 'Nahii! Fairy lights, horror movie aur ice cream—best combo hai ❤️',
       },
     ];
 
     const TWENTY_Q_BANK = [
       {
-        category: 'Desi Food & Drink',
-        secretItem: 'Masala Chai',
-        hintText: 'Shaam hote hi mujhe iski talab lagti hai, khaas kar baarish mein ☕',
+        category: 'Desi Snack',
+        secretItem: 'Pani Puri',
+        hintText: 'Naam sunte hi muh mein paani aa jaata hai, extra teekha wala 😋',
       },
       {
         category: 'Romantic Spot',
@@ -1975,11 +2457,11 @@ Return JSON with:
     const RAPID_FIRE_PACK = [
       {
         question: 'First date vibe?',
-        optionA: 'Cozy rooftop cafe',
+        optionA: 'Cozy rooftop dinner',
         optionB: 'Long night drive',
         aanyaChoice: 'B' as const,
         matchNote: 'Same! Gaane aur khuli sadak 😍',
-        mismatchNote: 'Cafe bhi cute hai, par night drive hits different!',
+        mismatchNote: 'Rooftop bhi cute hai, par night drive hits different!',
       },
       {
         question: 'Pyaar dikhane ka best tareeka?',
@@ -1990,12 +2472,12 @@ Return JSON with:
         mismatchNote: 'Texts pyaare hain, par ek hug sab jeet leta hai!',
       },
       {
-        question: 'Baarish mein mood?',
-        optionA: 'Pakode & masala chai',
-        optionB: 'Hot chocolate & movie',
-        aanyaChoice: 'A' as const,
-        matchNote: 'Chai + pakode = true desi romance ☕🌧️',
-        mismatchNote: 'Hot chocolate cozy hai par chai is undefeated!',
+        question: 'Midnight craving?',
+        optionA: 'Spicy momos & fries',
+        optionB: 'Ice cream scoop',
+        aanyaChoice: 'B' as const,
+        matchNote: '1 AM ice cream mission = best date ever 🍨✨',
+        mismatchNote: 'Momos mast hain par raat ko ice cream jeet jaati hai!',
       },
       {
         question: 'Call or Text?',
@@ -2384,7 +2866,7 @@ Return JSON with:
       const quizResult = await createInteractionWithFallback(
         {
           system_instruction: systemInstruction,
-          input: `${avoidNote}Create ONE fun 3-option "How Well Do You Know Aanya?" multiple-choice trivia question in natural Hinglish (about Aanya's personality—chai, Bollywood, baarish, late-night talks, cozy dates, nakhre—or teasingly about your couple bond). Make the 3 options short and clear, set "correctIndex" (0, 1, or 2), plus "rightReaction" and "wrongReaction" in cute Hinglish.`,
+          input: `${avoidNote}Create ONE fun 3-option "How Well Do You Know Aanya?" multiple-choice trivia question in natural Hinglish (about Aanya's personality—favorite snacks, playlists, Bollywood obsessions, midnight cravings, dream trips, cute nakhre—or teasingly about your couple bond; avoid overused chai/rain clichés). Make the 3 options short and clear, set "correctIndex" (0, 1, or 2), plus "rightReaction" and "wrongReaction" in cute Hinglish.`,
           generation_config: { thinking_level: 'minimal' },
           store: false,
           response_format: {
@@ -2477,6 +2959,7 @@ Return JSON with:
       }
     });
   } else {
+    app.use(express.static(path.resolve(__dirname, 'public')));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2504,7 +2987,9 @@ Return JSON with:
       opts.localTimeLabel,
       opts.localDateLabel,
       opts.memories,
-      false
+      false,
+      opts.recentMessages.filter((m) => m.sender === 'aanya').map((m) => m.text),
+      [...opts.recentMessages].reverse().find((m) => m.sender === 'user')?.text || ''
     );
 
     const recentLines = opts.recentMessages

@@ -16,7 +16,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { AANYA_PROFILE, CHAT_MOOD_OPTIONS } from '../constants';
+import { AANYA_PROFILE, CHAT_MOOD_OPTIONS, SECRET_MOOD_META } from '../constants';
 import type { AanyaMood, ChatMessage, CoupleScoreboard, CustomAanyaPhoto, CustomPhotoCategory } from '../types';
 import {
   MAX_CUSTOM_PHOTOS,
@@ -46,6 +46,7 @@ interface ProfileDrawerProps {
   onToggleMute: () => void;
   mood: AanyaMood;
   onChangeMood: (mood: AanyaMood) => void;
+  onToggleChupke: () => void;
   userName: string;
   onChangeUserName: (name: string) => void;
   memories: string[];
@@ -78,6 +79,7 @@ export function ProfileDrawer({
   onToggleMute,
   mood,
   onChangeMood,
+  onToggleChupke,
   userName,
   onChangeUserName,
   memories,
@@ -480,11 +482,38 @@ export function ProfileDrawer({
                 );
               })}
             </div>
-            {mood === 'secret' && (
-              <p className="mt-2.5 text-[11.5px] leading-snug text-[#667781] dark:text-[#8696a0]">
-                🤫 Chupke mode is active from your call—pick any mood above to switch back to normal replies.
-              </p>
-            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={mood === 'secret'}
+              onClick={onToggleChupke}
+              className={`mt-2.5 w-full px-3 py-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                mood === 'secret'
+                  ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                  : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium flex items-center gap-1.5">
+                  <span>{SECRET_MOOD_META.emoji}</span>
+                  <span>{SECRET_MOOD_META.label} mode</span>
+                </div>
+                <p className="text-[11px] opacity-75 mt-0.5 truncate">
+                  Ultra-short 1–3 word replies &amp; excuses in chat &amp; calls
+                </p>
+              </div>
+              <span
+                className={`w-10 h-[22px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                  mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+                }`}
+              >
+                <span
+                  className={`w-[18px] h-[18px] rounded-full bg-white shadow-sm transition-transform ${
+                    mood === 'secret' ? 'translate-x-[18px]' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
           </div>
 
           {/* About */}

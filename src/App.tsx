@@ -38,6 +38,7 @@ import {
   FUN_ACTIONS,
   MOOD_OPTIONS,
   QUICK_STARTERS,
+  SECRET_MOOD_META,
   STORAGE_KEYS,
   getIndianGreeting,
 } from './constants';
@@ -281,6 +282,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
   const [isMuted, setIsMuted] = useState<boolean>(loadInitialMuted);
   const [mood, setMood] = useState<AanyaMood>(loadInitialMood);
+  const lastRegularMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
   const [userName, setUserName] = useState<string>(loadUserName);
   const [memories, setMemories] = useState<string[]>(() => loadInitialMemories(messages));
   const [statusSeen, setStatusSeen] = useState<boolean>(loadStatusSeen);
@@ -374,12 +376,19 @@ export default function App() {
   }, [isMuted]);
 
   useEffect(() => {
+    if (mood !== 'secret') {
+      lastRegularMoodRef.current = mood;
+    }
     try {
       localStorage.setItem(STORAGE_KEYS.mood, mood);
     } catch {
       // Ignore
     }
   }, [mood]);
+
+  const handleToggleChupke = useCallback(() => {
+    setMood((prev) => (prev === 'secret' ? lastRegularMoodRef.current : 'secret'));
+  }, []);
 
   useEffect(() => {
     try {
@@ -2213,11 +2222,40 @@ export default function App() {
                 );
               })}
             </div>
-            {mood === 'secret' && (
-              <p className="mt-2 text-[11.5px] leading-snug text-[#667781] dark:text-[#8696a0]">
-                🤫 Chupke mode is active from your call—Aanya will keep replies ultra-short until you pick a mood above.
-              </p>
-            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={mood === 'secret'}
+              onClick={handleToggleChupke}
+              className={`mt-2 w-full px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                mood === 'secret'
+                  ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                  : 'bg-[#f6f7f8] dark:bg-[#1a252b] border-transparent text-[#3b4a54] dark:text-[#cbd5dc] hover:bg-[#edf0f2] dark:hover:bg-[#24323a]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap">
+                  <span>{SECRET_MOOD_META.emoji}</span>
+                  <span>{SECRET_MOOD_META.label} mode</span>
+                </div>
+                <p className="text-[11px] opacity-75 truncate">
+                  {mood === 'secret'
+                    ? 'ON · Ultra-short replies & excuses'
+                    : 'Ultra-short replies when parents nearby'}
+                </p>
+              </div>
+              <span
+                className={`w-9 h-[20px] rounded-full p-[2px] transition-colors shrink-0 flex items-center ${
+                  mood === 'secret' ? 'bg-[#00a884]' : 'bg-[#cbd5dc] dark:bg-[#3b4a54]'
+                }`}
+              >
+                <span
+                  className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                    mood === 'secret' ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
           </div>
 
           {/* Interactive Indian Fun Actions */}
@@ -2581,6 +2619,19 @@ export default function App() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={mood === 'secret'}
+                  onClick={handleToggleChupke}
+                  className={`px-2.5 py-1 rounded-full text-[12px] font-medium shrink-0 whitespace-nowrap border transition-colors cursor-pointer ${
+                    mood === 'secret'
+                      ? 'bg-[#e7f8f3] dark:bg-[#0c352d] border-[#00a884] text-[#006954] dark:text-[#7ef2d4]'
+                      : 'bg-white dark:bg-[#2a3942] border-[#e2e6ea] dark:border-[#364752] text-[#54656f] dark:text-[#aebac1]'
+                  }`}
+                >
+                  {SECRET_MOOD_META.emoji} {SECRET_MOOD_META.label} · {mood === 'secret' ? 'ON' : 'OFF'}
+                </button>
               </div>
             </div>
           )}
@@ -2793,6 +2844,7 @@ export default function App() {
         }}
         mood={mood}
         onChangeMood={setMood}
+        onToggleChupke={handleToggleChupke}
         userName={userName}
         onChangeUserName={setUserName}
         memories={memories}

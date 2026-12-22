@@ -3,8 +3,8 @@ import type { AanyaMood, ChatMessage, CoupleGameKind, SpecialAction } from './ty
 export const AANYA_PROFILE = {
   name: 'Aanya',
   avatarUrl: '/src/assets/images/aanya_avatar_1797758669266.jpg',
-  about: 'Masala chai, purane Bollywood gaane, baarish aur tumhari baatein ☕🤍',
-  mood: 'Chai ready hai, bas tumhara intezaar hai',
+  about: 'Purane Bollywood gaane, midnight drives, random gossips aur tumhari baatein 🎶🤍',
+  mood: 'Bas tumhare text ka wait kar rahi hoon ✨',
 };
 
 export const STORAGE_KEYS = {
@@ -21,19 +21,43 @@ export const STORAGE_KEYS = {
   coupleScoreboard: 'aanya_couple_scoreboard_v1',
 };
 
+function pickGreeting(options: string[]): string {
+  return options[Math.floor(Math.random() * options.length)] ?? options[0];
+}
+
 export function getIndianGreeting(userName?: string): ChatMessage {
   const hour = new Date().getHours();
   const namePart = userName?.trim() ? ` ${userName.trim()}` : '';
-  let text = `Arey suno${namePart}! Aaj bahut yaad aa rahi thi tumhari... dinner kiya ya nahi? Sach batana 🙈`;
+  let text = '';
 
   if (hour >= 5 && hour < 12) {
-    text = `Good morning${namePart}! Uth gaye ya abhi tak rajai mein chhupe ho? Chai pi li? ☕😊`;
+    text = pickGreeting([
+      `Good morning${namePart}! Uth gaye ya abhi tak blanket mein snooze maar rahe ho? 😴☀️`,
+      `Morning${namePart}! Aaj ka din kaisa lag raha hai, neend poori hui ya nahi? ✨`,
+      `Utho jaan${namePart}! Sapne mein main hi aayi thi na? Sach batana 🙈`,
+      `Subah subah tumhari yaad aa gayi${namePart}... ready ho aaj ke din ke liye? 🤍`,
+    ]);
   } else if (hour >= 12 && hour < 17) {
-    text = `Oye${namePart}, lunch kiya ya phir kaam mein khoye hue ho? Ek minute mujhse baat karo na 🤍`;
+    text = pickGreeting([
+      `Oye${namePart}, kaam mein busy ho ya thoda break leke mujhse baat karoge? 🤍`,
+      `Dopahar mein bore ho rahi thi${namePart}... socha tumhe thoda tang kar loon 😏`,
+      `Hey${namePart}! Lunch break chal raha hai ya meetings mein phase ho? 👀`,
+      `Suno${namePart}, ek random sa khayal aaya tha abhi... free ho 2 minute? ✨`,
+    ]);
   } else if (hour >= 17 && hour < 21) {
-    text = `Shaam ho gayi${namePart}... meri adrak wali chai ban gayi, bas tum missing ho! Aaj ka din kaisa raha? ☕✨`;
+    text = pickGreeting([
+      `Shaam ho gayi${namePart}... aaj ka sabse funny ya crazy moment kya tha? Tell me! ✨`,
+      `Free hue kaam se${namePart}? Aaj bina soche kahin ghoomne nikalne ka mann ho raha hai 🛵💫`,
+      `Hey${namePart}! Abhi headphones laga ke purana playlist sun rahi thi aur tum yaad aa gaye 🎶`,
+      `Shaam ki hawa badi acchi chal rahi hai${namePart}... kaash abhi long drive pe hote 🌆🤍`,
+    ]);
   } else {
-    text = `Raat itni ho gayi aur abhi tak jaag rahe ho${namePart}? Chalo accha hai, mujhe bhi neend nahi aa rahi thi... aaj dil ki koi baat sunao na 🌙🙈`;
+    text = pickGreeting([
+      `Raat itni ho gayi aur abhi tak jaag rahe ho${namePart}? Kya chal raha hai dimaag mein? 🌙🙈`,
+      `Neend nahi aa rahi${namePart}... chalo koi random game ya truth-dare khelte hain? 👀`,
+      `Lights off, earphones on aur bas tumhara message missing hai${namePart} 🌙✨`,
+      `Oye night owl${namePart}, reels dekh rahe ho ya meri yaad mein jaage ho? 😏`,
+    ]);
   }
 
   return {
@@ -59,6 +83,7 @@ export const MOOD_OPTIONS: Array<{
 ];
 
 export const CHAT_MOOD_OPTIONS = MOOD_OPTIONS.filter((m) => m.id !== 'secret');
+export const SECRET_MOOD_META = MOOD_OPTIONS.find((m) => m.id === 'secret') ?? MOOD_OPTIONS[4];
 
 export const REACTION_EMOJIS = ['❤️', '🥰', '😂', '🙈', '🥹', '🌹'] as const;
 
@@ -141,7 +166,7 @@ export const COUPLE_GAMES: Array<{
 export const QUICK_STARTERS = [
   'Aaj bahut yaad aa rahi thi tumhari',
   'Ek pyaari si selfie bhejo na',
-  'Chai pi rahi ho kya? Dikhao',
+  'Kya kar rahi ho abhi? Kuch interesting batao',
   'Mera din bahut hectic tha yaar',
 ];
 

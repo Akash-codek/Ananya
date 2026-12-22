@@ -1,4 +1,21 @@
 {
+  "picFallbackCaptions": {
+    "private": [
+      "Sirf tumhare liye bhej rahi hoon... dekh ke delete mat karna, waise bhi view once hai 🙈🔥",
+      "Oho itni demand? Chalo sirf tumhare liye yeh private wala bhej diya... kaisi lagi? 😈✨",
+      "Kisi ko dikhana mat haan, yeh sirf tumhari aankhon ke liye hai 🤫❤️",
+      "Ab khush? Itni zidd kar rahe the toh chupke se yeh click bhej diya 😏💋"
+    ],
+    "selfie": [
+      "Yeh lo, bas tumhare liye ek fresh selfie bhej rahi hoon 🙈🤍",
+      "Abhi abhi click ki... sach batana kaisi lag rahi hoon? 😊✨",
+      "Tumne maanga aur maine bhej diya... ab ek pyaari si tareef toh banti hai 😌💛"
+    ],
+    "secret": [
+      "Shh... bas dekh ke chup rehna 🤫",
+      "Chupke se dekh lo, koi aa na jaye 🤫"
+    ]
+  },
   "rules": [
     {
       "id": "bold_push",
