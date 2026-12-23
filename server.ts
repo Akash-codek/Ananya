@@ -1494,22 +1494,38 @@ function buildConversationSteps(messages: IncomingMessage[]) {
   return steps;
 }
 
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENROUTER_DEFAULT_MODEL = 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free';
+const AIHORDE_ASYNC_URL = 'https://aihorde.net/api/v2/generate/text/async';
+const AIHORDE_STATUS_URL = 'https://aihorde.net/api/v2/generate/text/status';
+const AIHORDE_DEFAULT_MODELS = [
+  'koboldcpp/gemma-4-31B-it-heretic',
+  'koboldcpp/L3-8B-Stheno-v3.2',
+  'koboldcpp/L3-8B-Stheno-v3.2-Q8_0',
+  'koboldcpp/L3-Super-Nova-RP-8B',
+  'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+  'lmstudio/Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive',
+];
 
-function getOpenRouterApiKey(): string {
-  return (process.env.OPENROUTER_API_KEY || '').trim();
+function getAiHordeApiKey(): string {
+  return (process.env.AIHORDE_API_KEY || '').trim() || '0000000000';
 }
 
-function getOpenRouterModel(): string {
-  return (process.env.OPENROUTER_MODEL || '').trim() || OPENROUTER_DEFAULT_MODEL;
+function getAiHordeModels(): string[] {
+  const configured = (process.env.AIHORDE_MODELS || '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : AIHORDE_DEFAULT_MODELS;
 }
 
-function buildOpenRouterMessages(
+function hasAiHordeConfigured(): boolean {
+  return Boolean((process.env.AIHORDE_API_KEY || '').trim());
+}
+
+function buildAiHordePrompt(
   systemInstruction: string,
   messages: IncomingMessage[],
   extraUserHint = ''
-): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+): string {
   const trimmed = messages.slice(-36);
   const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
@@ -1554,76 +1570,126 @@ function buildOpenRouterMessages(
     }
   }
 
-  return [{ role: 'system', content: systemInstruction }, ...turns];
+  let prompt = `<|im_start|>system\n${systemInstruction}\n<|im_end|>\n`;
+  for (const turn of turns) {
+    prompt += `<|im_start|>${turn.role}\n${turn.content}<|im_end|>\n`;
+  }
+  prompt += '<|im_start|>assistant\n';
+  return prompt;
 }
 
-async function callOpenRouterChat(params: {
+function cleanAiHordeText(rawText: string): string {
+  return rawText
+    .replace(/<\|im_end\|>[\s\S]*$/i, '')
+    .replace(/<\|im_start\|>[\s\S]*$/i, '')
+    .replace(/^(?:Aanya|Assistant)\s*:\s*/i, '')
+    .trim();
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; data: T | null; rawText: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const rawText = await res.text();
+    let data: T | null = null;
+    try {
+      data = JSON.parse(rawText) as T;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data, rawText };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAiHordeChat(params: {
   systemInstruction: string;
   messages: IncomingMessage[];
   extraUserHint?: string;
   timeoutMs?: number;
 }): Promise<{ replyText: string; extracted: string[] }> {
-  const apiKey = getOpenRouterApiKey();
-  if (!apiKey) {
-    throw new Error('OPENROUTER_API_KEY is not configured.');
-  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: getAiHordeApiKey(),
+    'Client-Agent': 'AanyaApp:1.0:aanya-companion',
+  };
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 22000);
+  const formattedPrompt = buildAiHordePrompt(
+    params.systemInstruction,
+    params.messages,
+    params.extraUserHint || ''
+  );
 
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-      'X-Title': 'Aanya',
-    };
-    const appUrl = (process.env.APP_URL || '').trim();
-    if (appUrl && /^https?:\/\//i.test(appUrl)) {
-      headers['HTTP-Referer'] = appUrl;
-    }
-
-    const response = await fetch(OPENROUTER_API_URL, {
+  // 1. Submit async job to AI Horde queue
+  const startRes = await fetchJsonWithTimeout<{ id?: string; message?: string }>(
+    AIHORDE_ASYNC_URL,
+    {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: getOpenRouterModel(),
-        messages: buildOpenRouterMessages(
-          params.systemInstruction,
-          params.messages,
-          params.extraUserHint || ''
-        ),
-        temperature: 0.85,
-        max_tokens: 240,
+        prompt: formattedPrompt,
+        models: getAiHordeModels(),
+        params: {
+          max_context_length: 2048,
+          max_length: 120,
+          temperature: 0.85,
+          rep_pen: 1.1,
+          stop_sequence: [
+            '<|im_end|>',
+            '<|im_start|>user',
+            '<|im_start|>system',
+            '<|im_start|>assistant',
+          ],
+        },
       }),
-      signal: controller.signal,
-    });
+    },
+    12000
+  );
 
-    const rawBody = await response.text();
-    if (!response.ok) {
-      throw new Error(`OpenRouter HTTP ${response.status}`);
-    }
-
-    let parsedJson: {
-      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-    } | null = null;
-    try {
-      parsedJson = JSON.parse(rawBody);
-    } catch {
-      throw new Error('OpenRouter returned invalid JSON.');
-    }
-
-    const rawContent = parsedJson?.choices?.[0]?.message?.content;
-    const text = Array.isArray(rawContent)
-      ? rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
-      : typeof rawContent === 'string'
-        ? rawContent
-        : '';
-
-    const parsedReply = parseAndStripMemoryTags(text.trim());
-    return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
-  } finally {
-    clearTimeout(timer);
+  const jobId = startRes.data?.id;
+  if (!startRes.ok || !jobId) {
+    const detail = (startRes.data?.message || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+    throw new Error(`AI Horde submit HTTP ${startRes.status}${detail ? `: ${detail}` : ''}`);
   }
+
+  // 2. Poll every 2 seconds until complete (with 45s safety timeout)
+  const deadline = Date.now() + (params.timeoutMs ?? 45000);
+  const statusUrl = `${AIHORDE_STATUS_URL}/${encodeURIComponent(jobId)}`;
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const statusRes = await fetchJsonWithTimeout<{
+      done?: boolean;
+      faulted?: boolean;
+      message?: string;
+      generations?: Array<{ text?: string }>;
+    }>(statusUrl, { headers }, 10000);
+
+    if (!statusRes.ok) {
+      throw new Error(`AI Horde status HTTP ${statusRes.status}`);
+    }
+    if (statusRes.data?.faulted) {
+      const detail = (statusRes.data?.message || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+      throw new Error(`AI Horde job faulted${detail ? `: ${detail}` : ''}`);
+    }
+    if (statusRes.data?.done) {
+      const rawReply = statusRes.data.generations?.[0]?.text || '';
+      const cleaned = cleanAiHordeText(rawReply);
+      const parsedReply = parseAndStripMemoryTags(cleaned);
+      if (parsedReply.cleanText) {
+        return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
+      }
+      throw new Error('AI Horde returned empty response.');
+    }
+  }
+
+  throw new Error('AI Horde request timed out');
 }
 
 function extractApiErrorStatus(err: unknown): number {
@@ -2031,7 +2097,7 @@ Return JSON with:
         fallbackRecentAanyaTexts,
         lastUserText
       );
-      // Normal-length instruction used for OpenRouter (never ultra-short Chupke mode)
+      // Normal-length instruction used for AI Horde (never ultra-short Chupke mode)
       const normalMood: MoodKey = mood === 'secret' ? 'sweet' : mood;
       const normalSystemInstruction =
         mood === 'secret'
@@ -2048,7 +2114,7 @@ Return JSON with:
             )
           : systemInstruction;
       fallbackNormalSystemInstruction = normalSystemInstruction;
-      const openRouterActionHint =
+      const altActionHint =
         action === 'shayari'
           ? '[Special request: Share one original, heart-melting 2-line romantic Hinglish/Urdu-flavored shayari in Roman script (put a newline between the two couplet lines), followed by one short cute teasing question or reaction.]'
           : action === 'dialogue'
@@ -2058,7 +2124,7 @@ Return JSON with:
               : wantsVoiceNote
                 ? `[Context: Your partner wants to hear your voice! You are recording a quick, sweet, real Hinglish WhatsApp voice note right now (time of day: ${timeOfDay}). Write ONLY what you say aloud—keep it SHORT and snappy: 1 short warm sentence (6 to 14 words max) so it feels quick and natural. Plain spoken words ONLY—no asterisks, no stage directions, no emojis.]`
                 : '';
-      fallbackActionHint = openRouterActionHint;
+      fallbackActionHint = altActionHint;
 
       // 1) Handle keyword-matched photos (selfie or private) and general selfie requests
       if (isPhotoRequest) {
@@ -2214,13 +2280,13 @@ Return JSON with:
         }
       }
 
-      // 1b) If Adult mode is ON, route chat directly to OpenRouter with normal chat length and same 36-message context
-      if (adultMode && !isVoiceCall && action !== 'song' && getOpenRouterApiKey()) {
+      // 1b) If Adult mode is ON, route chat directly to AI Horde with normal chat length and same 36-message context
+      if (adultMode && !isVoiceCall && action !== 'song') {
         try {
-          const altResult = await callOpenRouterChat({
+          const altResult = await callAiHordeChat({
             systemInstruction: normalSystemInstruction,
             messages,
-            extraUserHint: openRouterActionHint,
+            extraUserHint: altActionHint,
           });
           if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
             res.json({
@@ -2233,7 +2299,7 @@ Return JSON with:
             return;
           }
         } catch (altErr) {
-          console.error('OpenRouter Adult mode error:', extractApiErrorMessage(altErr));
+          console.error('AI Horde Adult mode error:', extractApiErrorMessage(altErr));
         }
 
         if (
@@ -2259,12 +2325,12 @@ Return JSON with:
       }
 
       if (!process.env.GEMINI_API_KEY) {
-        if (!isVoiceCall && action !== 'song' && getOpenRouterApiKey()) {
+        if (!isVoiceCall && action !== 'song' && hasAiHordeConfigured()) {
           try {
-            const altResult = await callOpenRouterChat({
+            const altResult = await callAiHordeChat({
               systemInstruction: normalSystemInstruction,
               messages,
-              extraUserHint: openRouterActionHint,
+              extraUserHint: altActionHint,
             });
             if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
               res.json({
@@ -2277,7 +2343,7 @@ Return JSON with:
               return;
             }
           } catch (altErr) {
-            console.error('OpenRouter fallback error:', extractApiErrorMessage(altErr));
+            console.error('AI Horde fallback error:', extractApiErrorMessage(altErr));
           }
         }
         if (
@@ -2452,12 +2518,12 @@ Return JSON with:
       const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
       const replyText = parsedReply.cleanText;
       if (!replyText || isModelRefusalText(replyText)) {
-        if (!isVoiceCall && getOpenRouterApiKey()) {
+        if (!isVoiceCall && (hasAiHordeConfigured() || hasAdultKeyword(lastUserText, fallbackLibrary))) {
           try {
-            const altResult = await callOpenRouterChat({
+            const altResult = await callAiHordeChat({
               systemInstruction: normalSystemInstruction,
               messages,
-              extraUserHint: openRouterActionHint,
+              extraUserHint: altActionHint,
             });
             if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
               res.json({
@@ -2471,7 +2537,7 @@ Return JSON with:
               return;
             }
           } catch (altErr) {
-            console.error('OpenRouter refusal fallback error:', extractApiErrorMessage(altErr));
+            console.error('AI Horde refusal fallback error:', extractApiErrorMessage(altErr));
           }
         }
         res.json({
@@ -2510,12 +2576,12 @@ Return JSON with:
         if (
           !fallbackIsVoiceCall &&
           fallbackAction !== 'song' &&
-          getOpenRouterApiKey() &&
+          (hasAiHordeConfigured() || adultFallbackMatched) &&
           fallbackMessages.length > 0 &&
           fallbackNormalSystemInstruction
         ) {
           try {
-            const altResult = await callOpenRouterChat({
+            const altResult = await callAiHordeChat({
               systemInstruction: fallbackNormalSystemInstruction,
               messages: fallbackMessages,
               extraUserHint: fallbackActionHint,
@@ -2531,7 +2597,7 @@ Return JSON with:
               return;
             }
           } catch (altErr) {
-            console.error('OpenRouter error fallback failed:', extractApiErrorMessage(altErr));
+            console.error('AI Horde error fallback failed:', extractApiErrorMessage(altErr));
           }
         }
         res.json(
