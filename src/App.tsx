@@ -112,6 +112,7 @@ import {
 } from './utils/coupleGames';
 import {
   detectAanyaPromise,
+  detectPendingActionFromMessages,
   detectUserDirectActionRequest,
   isUserConfirmingPendingAction,
   pickTeaseMessage,
@@ -842,7 +843,16 @@ export default function App() {
       // Handle user confirming a previously promised action or making a direct photo/call/voice request:
       // send one teasing line first, then execute the real action automatically.
       if (!requestPhoto && !action && !isVoiceNote && !skipTease && !bypassSending) {
-        const pending = pendingActionRef.current;
+        const recentHistory = messagesRef.current.filter((m) => !m.isError);
+        const recentGameMsg = [...recentHistory].reverse().find((m) => Boolean(m.game));
+        const historyEntries = scoreboardRef.current.gameHistory ?? [];
+        const fallbackGameKind =
+          recentGameMsg?.game?.kind ??
+          (historyEntries.length > 0 ? historyEntries[historyEntries.length - 1].kind : null);
+
+        const pending =
+          pendingActionRef.current ??
+          detectPendingActionFromMessages(recentHistory, fallbackGameKind);
         const confirmedPending =
           pending && isUserConfirmingPendingAction(userText, pending.type) ? pending : null;
         const directRequest = confirmedPending ? null : detectUserDirectActionRequest(userText);
@@ -868,10 +878,6 @@ export default function App() {
             triggerPromisedAction(targetAction, { skipTease: false, delayMs: 820 });
           }, 260);
           return null;
-        }
-        // Clear stale pending action when user moves on to an unrelated message.
-        if (pending) {
-          pendingActionRef.current = null;
         }
       }
 
