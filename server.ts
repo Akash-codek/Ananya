@@ -1795,6 +1795,200 @@ async function callAiHordeChat(params: {
   throw new Error('AI Horde request timed out');
 }
 
+const NOTRACK_DEFAULT_BASE_URL = 'https://api.notrack.ai/v1';
+const NOTRACK_DEFAULT_MODEL = 'notrack-uncensored';
+const NOTRACK_MAX_MESSAGES = 10;
+
+function getNoTrackApiKey(): string {
+  return (process.env.NOTRACK_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+}
+
+function hasNoTrackConfigured(): boolean {
+  return Boolean(getNoTrackApiKey());
+}
+
+function getNoTrackBaseUrl(): string {
+  const raw = (process.env.NOTRACK_BASE_URL || process.env.OPENAI_BASE_URL || '').trim();
+  if (!raw) return NOTRACK_DEFAULT_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const isAllowedHost =
+      host === 'api.notrack.ai' ||
+      host === 'notrack.ai' ||
+      host.endsWith('.notrack.ai');
+    if (parsed.protocol === 'https:' && isAllowedHost) {
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    }
+    console.warn('Ignoring non-notrack.ai base URL; using default https://api.notrack.ai/v1');
+  } catch {
+    console.warn('Ignoring invalid NOTRACK_BASE_URL/OPENAI_BASE_URL; using default.');
+  }
+  return NOTRACK_DEFAULT_BASE_URL;
+}
+
+function getNoTrackModel(): string {
+  return (process.env.NOTRACK_MODEL || '').trim() || NOTRACK_DEFAULT_MODEL;
+}
+
+function buildNoTrackMessages(
+  systemInstruction: string,
+  messages: IncomingMessage[],
+  extraUserHint = ''
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+  // Keep strictly the last 10 messages for notrack.ai context
+  const trimmed = messages.slice(-NOTRACK_MAX_MESSAGES);
+  const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+
+  for (const msg of trimmed) {
+    const safeText = msg.text.trim().slice(0, 600);
+    if (!safeText && !msg.hasImage) continue;
+
+    let text =
+      msg.hasImage && safeText
+        ? `${safeText} [shared a photo]`
+        : msg.hasImage
+          ? '[shared a photo]'
+          : safeText;
+
+    if (msg.replyToText) {
+      text = `[Replying to: "${msg.replyToText.slice(0, 120)}"] ${text}`;
+    }
+
+    const role = msg.sender === 'user' ? 'user' : 'assistant';
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === role) {
+      prev.content += `\n${text}`;
+    } else {
+      turns.push({ role, content: text });
+    }
+  }
+
+  if (turns.length > 0 && turns[0].role === 'assistant') {
+    turns.unshift({ role: 'user', content: 'Hey Aanya' });
+  }
+
+  if (turns.length === 0) {
+    turns.push({ role: 'user', content: 'Hey Aanya!' });
+  }
+
+  if (extraUserHint) {
+    const last = turns[turns.length - 1];
+    if (last && last.role === 'user') {
+      last.content += `\n\n${extraUserHint}`;
+    } else {
+      turns.push({ role: 'user', content: extraUserHint });
+    }
+  }
+
+  return [{ role: 'system', content: systemInstruction }, ...turns];
+}
+
+async function callNoTrackChat(params: {
+  systemInstruction: string;
+  messages: IncomingMessage[];
+  extraUserHint?: string;
+  timeoutMs?: number;
+}): Promise<{ replyText: string; extracted: string[] }> {
+  const apiKey = getNoTrackApiKey();
+  if (!apiKey) {
+    throw new Error('notrack.ai API key is not configured.');
+  }
+
+  const endpoint = `${getNoTrackBaseUrl()}/chat/completions`;
+  const model = getNoTrackModel();
+  const payloadMessages = buildNoTrackMessages(
+    params.systemInstruction,
+    params.messages,
+    params.extraUserHint || ''
+  );
+
+  const res = await fetchJsonWithTimeout<{
+    model?: string;
+    choices?: Array<{ message?: { content?: string | null } }>;
+    error?: { message?: string };
+  }>(
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: payloadMessages,
+        temperature: 0.7,
+        top_p: 0.9,
+        max_tokens: 180,
+      }),
+    },
+    params.timeoutMs ?? 25000
+  );
+
+  if (!res.ok) {
+    const detail = (res.data?.error?.message || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
+    throw new Error(`notrack.ai HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+  }
+
+  const rawReply = res.data?.choices?.[0]?.message?.content;
+  if (typeof rawReply !== 'string' || !rawReply.trim()) {
+    throw new Error('notrack.ai returned empty response.');
+  }
+
+  const cleaned = cleanAiHordeText(rawReply);
+  const parsedReply = parseAndStripMemoryTags(cleaned);
+  if (!parsedReply.cleanText) {
+    throw new Error('notrack.ai returned empty response after cleanup.');
+  }
+
+  console.log('notrack.ai replied via model:', res.data?.model || model);
+  return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
+}
+
+async function callAltProvidersChat(params: {
+  systemInstruction: string;
+  messages: IncomingMessage[];
+  extraUserHint?: string;
+  allowAiHorde: boolean;
+  label?: string;
+}): Promise<{ replyText: string; extracted: string[]; provider: 'notrack' | 'aihorde' } | null> {
+  const ctx = params.label ? ` (${params.label})` : '';
+
+  if (hasNoTrackConfigured()) {
+    try {
+      const noTrackResult = await callNoTrackChat({
+        systemInstruction: params.systemInstruction,
+        messages: params.messages,
+        extraUserHint: params.extraUserHint,
+      });
+      if (noTrackResult.replyText && !isModelRefusalText(noTrackResult.replyText)) {
+        return { ...noTrackResult, provider: 'notrack' };
+      }
+      console.warn(`notrack.ai refused or returned blank${ctx}; trying AI Horde.`);
+    } catch (ntErr) {
+      console.error(`notrack.ai error${ctx}:`, extractApiErrorMessage(ntErr));
+    }
+  }
+
+  if (params.allowAiHorde) {
+    try {
+      const hordeResult = await callAiHordeChat({
+        systemInstruction: params.systemInstruction,
+        messages: params.messages,
+        extraUserHint: params.extraUserHint,
+      });
+      if (hordeResult.replyText && !isModelRefusalText(hordeResult.replyText)) {
+        return { ...hordeResult, provider: 'aihorde' };
+      }
+    } catch (ahErr) {
+      console.error(`AI Horde error${ctx}:`, extractApiErrorMessage(ahErr));
+    }
+  }
+
+  return null;
+}
+
 function extractApiErrorStatus(err: unknown): number {
   if (typeof err === 'object' && err !== null) {
     const e = err as { status?: number; statusCode?: number; code?: number };
@@ -2212,18 +2406,28 @@ Return JSON with:
         !isVoiceCall && !action && !wantsVoiceNote && detectYesNoQuestion(lastUserText);
       const yesNoHint =
         '[Direct Yes/No Question: Read the recent chat history carefully to stay consistent, then START your reply directly with a clear "Yes" / "Haan" or "No" / "Naa". You may add at most ONE short cute girly line after it (or just Yes/No). Do NOT dodge and do NOT ask a question back.]';
+      const altChupkeHint =
+        mood === 'secret' && !isVoiceCall && !action && !wantsVoiceNote
+          ? detectShortReplyQuestion(lastUserText)
+            ? '[Chupke Mode: Give ONE hurried, realistic Hinglish excuse (8 to 18 words) explaining why you cannot type properly right now—pick a different excuse than earlier in chat.]'
+            : isYesNoRequest
+              ? '[Chupke Mode: Reply with ONLY a clear short "Haan" / "Yes" or "Naa" / "No" (1 to 3 words max). NO full sentence, NO question back.]'
+              : '[Chupke Mode ACTIVE: Reply in ONLY 1 to 3 ultra-short casual words like "hmm", "accha", "haan", "ok", "baad mein", or "shh ruk". NO full sentence or question.]'
+          : '';
       const altActionHint =
-        action === 'shayari'
-          ? 'Share one original 2-line romantic Hinglish shayari in Roman script, followed by one short teasing line.'
-          : action === 'dialogue'
-            ? 'Say one playful romantic Bollywood-style line in Roman Hinglish, followed by a cute short reaction.'
-            : action === 'game'
-              ? 'Ask one fun playful couple Truth or Would You Rather question in Hinglish and tease them to answer honestly.'
-              : wantsVoiceNote
-                ? `Write one short spoken Hinglish voice note (6 to 14 words, no emojis or asterisks) for ${timeOfDay}.`
-                : isYesNoRequest
-                  ? yesNoHint
-                  : '';
+        altChupkeHint
+          ? altChupkeHint
+          : action === 'shayari'
+            ? 'Share one original 2-line romantic Hinglish shayari in Roman script, followed by one short teasing line.'
+            : action === 'dialogue'
+              ? 'Say one playful romantic Bollywood-style line in Roman Hinglish, followed by a cute short reaction.'
+              : action === 'game'
+                ? 'Ask one fun playful couple Truth or Would You Rather question in Hinglish and tease them to answer honestly.'
+                : wantsVoiceNote
+                  ? `Write one short spoken Hinglish voice note (6 to 14 words, no emojis or asterisks) for ${timeOfDay}.`
+                  : isYesNoRequest
+                    ? yesNoHint
+                    : '';
       fallbackActionHint = altActionHint;
 
       // 1) Handle keyword-matched photos (selfie or private) and general selfie requests
@@ -2380,26 +2584,24 @@ Return JSON with:
         }
       }
 
-      // 1b) If Adult mode is ON, route chat directly to AI Horde with normal chat length and same 36-message context
+      // 1b) If Adult mode is ON, try notrack.ai (10-msg max) first, then AI Horde (14-msg max)
       if (adultMode && !isVoiceCall && action !== 'song') {
-        try {
-          const altResult = await callAiHordeChat({
-            systemInstruction: normalSystemInstruction,
-            messages,
-            extraUserHint: altActionHint,
+        const altResult = await callAltProvidersChat({
+          systemInstruction: normalSystemInstruction,
+          messages,
+          extraUserHint: altActionHint,
+          allowAiHorde: true,
+          label: 'Adult mode',
+        });
+        if (altResult) {
+          res.json({
+            reply: altResult.replyText,
+            actionTag: action,
+            isPhotoRequest: false,
+            isVoiceNote: wantsVoiceNote,
+            memoryUpdates: altResult.extracted,
           });
-          if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
-            res.json({
-              reply: altResult.replyText,
-              actionTag: action,
-              isPhotoRequest: false,
-              isVoiceNote: wantsVoiceNote,
-              memoryUpdates: altResult.extracted,
-            });
-            return;
-          }
-        } catch (altErr) {
-          console.error('AI Horde Adult mode error:', extractApiErrorMessage(altErr));
+          return;
         }
 
         if (
@@ -2425,25 +2627,23 @@ Return JSON with:
       }
 
       if (!process.env.GEMINI_API_KEY) {
-        if (!isVoiceCall && action !== 'song' && hasAiHordeConfigured()) {
-          try {
-            const altResult = await callAiHordeChat({
-              systemInstruction: normalSystemInstruction,
-              messages,
-              extraUserHint: altActionHint,
+        if (!isVoiceCall && action !== 'song' && (hasNoTrackConfigured() || hasAiHordeConfigured())) {
+          const altResult = await callAltProvidersChat({
+            systemInstruction: normalSystemInstruction,
+            messages,
+            extraUserHint: altActionHint,
+            allowAiHorde: hasAiHordeConfigured(),
+            label: 'missing Gemini key',
+          });
+          if (altResult) {
+            res.json({
+              reply: altResult.replyText,
+              actionTag: action,
+              isPhotoRequest: false,
+              isVoiceNote: wantsVoiceNote,
+              memoryUpdates: altResult.extracted,
             });
-            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
-              res.json({
-                reply: altResult.replyText,
-                actionTag: action,
-                isPhotoRequest: false,
-                isVoiceNote: wantsVoiceNote,
-                memoryUpdates: altResult.extracted,
-              });
-              return;
-            }
-          } catch (altErr) {
-            console.error('AI Horde fallback error:', extractApiErrorMessage(altErr));
+            return;
           }
         }
         if (
@@ -2632,26 +2832,26 @@ Return JSON with:
       const parsedReply = parseAndStripMemoryTags(interaction.output_text?.trim() || '');
       const replyText = parsedReply.cleanText;
       if (!replyText || isModelRefusalText(replyText)) {
-        if (!isVoiceCall && (hasAiHordeConfigured() || hasAdultKeyword(lastUserText, fallbackLibrary))) {
-          try {
-            const altResult = await callAiHordeChat({
-              systemInstruction: normalSystemInstruction,
-              messages,
-              extraUserHint: altActionHint,
+        const allowAiHordeRefusal =
+          hasAiHordeConfigured() || hasAdultKeyword(lastUserText, fallbackLibrary);
+        if (!isVoiceCall && (hasNoTrackConfigured() || allowAiHordeRefusal)) {
+          const altResult = await callAltProvidersChat({
+            systemInstruction: normalSystemInstruction,
+            messages,
+            extraUserHint: altActionHint,
+            allowAiHorde: allowAiHordeRefusal,
+            label: 'Gemini refusal/empty',
+          });
+          if (altResult) {
+            res.json({
+              reply: altResult.replyText,
+              actionTag: action,
+              isPhotoRequest: false,
+              isVoiceNote: wantsVoiceNote,
+              memoryUpdates:
+                altResult.extracted.length > 0 ? altResult.extracted : parsedReply.extracted,
             });
-            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
-              res.json({
-                reply: altResult.replyText,
-                actionTag: action,
-                isPhotoRequest: false,
-                isVoiceNote: wantsVoiceNote,
-                memoryUpdates:
-                  altResult.extracted.length > 0 ? altResult.extracted : parsedReply.extracted,
-              });
-              return;
-            }
-          } catch (altErr) {
-            console.error('AI Horde refusal fallback error:', extractApiErrorMessage(altErr));
+            return;
           }
         }
         res.json({
@@ -2686,34 +2886,36 @@ Return JSON with:
 
       const adultFallbackMatched =
         !fallbackIsVoiceCall && hasAdultKeyword(fallbackUserText, fallbackLibrary);
-      if (isSafetyBlockError(rawMessage) || (adultFallbackMatched && !isApiKeyError(rawMessage))) {
-        if (
-          !fallbackIsVoiceCall &&
-          fallbackAction !== 'song' &&
-          (hasAiHordeConfigured() || adultFallbackMatched) &&
-          fallbackMessages.length > 0 &&
-          fallbackNormalSystemInstruction
-        ) {
-          try {
-            const altResult = await callAiHordeChat({
-              systemInstruction: fallbackNormalSystemInstruction,
-              messages: fallbackMessages,
-              extraUserHint: fallbackActionHint,
-            });
-            if (altResult.replyText && !isModelRefusalText(altResult.replyText)) {
-              res.json({
-                reply: altResult.replyText,
-                actionTag: fallbackAction,
-                isPhotoRequest: false,
-                isVoiceNote: fallbackIsVoiceNote,
-                memoryUpdates: altResult.extracted,
-              });
-              return;
-            }
-          } catch (altErr) {
-            console.error('AI Horde error fallback failed:', extractApiErrorMessage(altErr));
-          }
+      const isSafetyOrAdult =
+        isSafetyBlockError(rawMessage) || (adultFallbackMatched && !isApiKeyError(rawMessage));
+      const canTryAltOnError =
+        !fallbackIsVoiceCall &&
+        fallbackAction !== 'song' &&
+        fallbackMessages.length > 0 &&
+        Boolean(fallbackNormalSystemInstruction);
+      const allowAiHordeOnError = hasAiHordeConfigured() || isSafetyOrAdult;
+
+      if (canTryAltOnError && (hasNoTrackConfigured() || allowAiHordeOnError)) {
+        const altResult = await callAltProvidersChat({
+          systemInstruction: fallbackNormalSystemInstruction,
+          messages: fallbackMessages,
+          extraUserHint: fallbackActionHint,
+          allowAiHorde: allowAiHordeOnError,
+          label: 'Gemini error fallback',
+        });
+        if (altResult) {
+          res.json({
+            reply: altResult.replyText,
+            actionTag: fallbackAction,
+            isPhotoRequest: false,
+            isVoiceNote: fallbackIsVoiceNote,
+            memoryUpdates: altResult.extracted,
+          });
+          return;
         }
+      }
+
+      if (isSafetyOrAdult) {
         res.json(
           buildChatFallbackPayload({
             library: fallbackLibrary,
