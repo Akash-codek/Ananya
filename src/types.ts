@@ -28,6 +28,14 @@ export type CoupleGameKind =
   | 'rapid_fire'
   | 'complete_shayari';
 
+export interface GameHistoryEntry {
+  kind: CoupleGameKind;
+  label: string;
+  outcome: 'you_won' | 'aanya_won' | 'draw' | 'played';
+  summary: string;
+  at: number;
+}
+
 export interface CoupleScoreboard {
   youWins: number;
   aanyaWins: number;
@@ -35,6 +43,24 @@ export interface CoupleScoreboard {
   lovePoints: number;
   bestStreak: number;
   currentStreak: number;
+  gameHistory?: GameHistoryEntry[];
+}
+
+export interface GameChatContext {
+  youWins: number;
+  aanyaWins: number;
+  gamesPlayed: number;
+  lovePoints: number;
+  bestStreak: number;
+  currentStreak: number;
+  lastGameKind?: CoupleGameKind;
+  recentResults: string[];
+  activeGameSummary?: string;
+}
+
+export interface GameChatEntry {
+  sender: 'user' | 'aanya';
+  text: string;
 }
 
 export type ChatGameState =
@@ -47,6 +73,8 @@ export type ChatGameState =
       verdictText?: string;
       userScore: number;
       aanyaScore: number;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     }
   | {
       kind: 'this_or_that';
@@ -58,6 +86,8 @@ export type ChatGameState =
       aanyaReasonMismatch: string;
       userChoice?: 'A' | 'B';
       isLoadingNext?: boolean;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     }
   | {
       kind: 'truth_or_dare';
@@ -66,6 +96,8 @@ export type ChatGameState =
       aanyaTease?: string;
       isLoading?: boolean;
       answered?: boolean;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     }
   | {
       kind: 'quiz';
@@ -78,6 +110,8 @@ export type ChatGameState =
       streak: number;
       totalPlayed: number;
       isLoadingNext?: boolean;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     }
   | {
       kind: 'twenty_questions';
@@ -104,6 +138,8 @@ export type ChatGameState =
       currentIndex: number;
       answers: Array<'A' | 'B'>;
       isLoadingNext?: boolean;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     }
   | {
       kind: 'complete_shayari';
@@ -114,6 +150,8 @@ export type ChatGameState =
       aanyaReaction?: string;
       isLoading?: boolean;
       isLoadingNext?: boolean;
+      chatLog?: GameChatEntry[];
+      isChatLoading?: boolean;
     };
 
 export interface ChatMessage {
@@ -163,6 +201,7 @@ export interface ChatApiRequest {
   memories?: string[];
   isVoiceCall?: boolean;
   adultMode?: boolean;
+  gameContext?: GameChatContext;
 }
 
 export type CustomPhotoCategory = 'selfie' | 'private';

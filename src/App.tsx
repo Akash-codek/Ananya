@@ -91,19 +91,24 @@ import {
 } from './utils/customPhotos';
 import {
   DEFAULT_COUPLE_SCOREBOARD,
+  buildGameChatContext,
+  detectGameLaunchIntent,
   evaluateTicTacToe,
   fetchQuizRound,
   fetchRapidFireRound,
+  fetchGameChatReply,
   fetchShayariJudge,
   fetchShayariStart,
   fetchThisOrThatRound,
   fetchTruthOrDarePrompt,
   fetchTwentyQuestionsAnswer,
   fetchTwentyQuestionsStart,
+  getGameDisplayName,
   loadCoupleScoreboard,
   pickAanyaTicTacToeMove,
   pickVerdict,
   saveCoupleScoreboard,
+  summarizeActiveGame,
 } from './utils/coupleGames';
 
 function formatStatusTime(timestamp?: number): string {
@@ -341,6 +346,11 @@ export default function App() {
   const callHistoryRef = useRef<Array<{ sender: 'user' | 'aanya'; text: string }>>([]);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+  const scoreboardRef = useRef<CoupleScoreboard>(scoreboard);
+  scoreboardRef.current = scoreboard;
+  const startCoupleGameRef = useRef<
+    ((kind: CoupleGameKind, options?: { bypassSending?: boolean }) => Promise<void>) | null
+  >(null);
   const chatSessionIdRef = useRef<string>(createId('chat'));
   const [callSessionId, setCallSessionId] = useState<string>('');
   const callSessionIdRef = useRef<string>('');
@@ -802,6 +812,12 @@ export default function App() {
           setMemories((prev) => mergeMemories(prev, quickFacts));
         }
 
+        const gameContext = buildGameChatContext(
+          scoreboardRef.current,
+          nextHistoryForApi,
+          null
+        );
+
         const apiPayload = {
           messages: nextHistoryForApi.slice(-36).map((m) => ({
             sender: m.sender,
@@ -828,6 +844,7 @@ export default function App() {
           localTime,
           localDate,
           timeZone,
+          gameContext,
         };
 
         const response = await fetch('/api/chat', {
@@ -891,6 +908,44 @@ export default function App() {
           replyMessage,
         ]);
         playReceiveChime(isMuted);
+
+        // Auto-open floating game card when partner challenges, taunts, asks for a rematch, or says "ok play karo"
+        if (!requestPhoto && !action && !isVoiceNote && mood !== 'secret') {
+          const prevAanyaMsg = [...cleanHistory].reverse().find((m) => m.sender === 'aanya');
+          const recentGameMsg = [...cleanHistory].reverse().find((m) => Boolean(m.game));
+          const historyEntries = scoreboardRef.current.gameHistory ?? [];
+          const lastGameKind =
+            recentGameMsg?.game?.kind ??
+            (historyEntries.length > 0 ? historyEntries[historyEntries.length - 1].kind : null);
+          const detectedKind = detectGameLaunchIntent({
+            userText,
+            lastAanyaText: `${prevAanyaMsg?.text ?? ''} ${replyMessage.text}`,
+            recentMessages: cleanHistory,
+            lastGameKind,
+            gamesPlayed: scoreboardRef.current.gamesPlayed,
+          });
+          if (detectedKind) {
+            const activeUnfinishedMsg = [...cleanHistory]
+              .reverse()
+              .find((m) => {
+                if (!m.game || m.game.kind !== detectedKind) return false;
+                if (m.game.kind === 'tictactoe') return m.game.winner === null;
+                if (m.game.kind === 'twenty_questions') return m.game.status === 'playing';
+                if (m.game.kind === 'rapid_fire') return m.game.answers.length < m.game.questions.length;
+                if (m.game.kind === 'complete_shayari') return !m.game.userLineTwo;
+                if (m.game.kind === 'this_or_that') return m.game.userChoice === undefined;
+                if (m.game.kind === 'quiz') return m.game.selectedIndex === undefined;
+                return false;
+              });
+            if (activeUnfinishedMsg) {
+              handleJumpToMessage(activeUnfinishedMsg.id);
+            } else {
+              window.setTimeout(() => {
+                void startCoupleGameRef.current?.(detectedKind, { bypassSending: true });
+              }, 260);
+            }
+          }
+        }
 
         if ((isVoiceNote || replyIsVoiceNote) && !options?.skipAutoSpeak && !isMuted) {
           setSpeakingId(replyMessage.id);
@@ -1170,6 +1225,11 @@ export default function App() {
       played?: number;
       lovePoints?: number;
       streakResult?: 'hit' | 'miss' | 'keep';
+      historyEntry?: {
+        kind: CoupleGameKind;
+        outcome: 'you_won' | 'aanya_won' | 'draw' | 'played';
+        summary: string;
+      };
     }) => {
       setScoreboard((prev) => {
         const nextStreak =
@@ -1178,6 +1238,19 @@ export default function App() {
             : update.streakResult === 'miss'
               ? 0
               : prev.currentStreak;
+        const prevHistory = prev.gameHistory ?? [];
+        const nextHistory = update.historyEntry
+          ? [
+              ...prevHistory,
+              {
+                kind: update.historyEntry.kind,
+                label: getGameDisplayName(update.historyEntry.kind),
+                outcome: update.historyEntry.outcome,
+                summary: update.historyEntry.summary.slice(0, 120),
+                at: Date.now(),
+              },
+            ].slice(-12)
+          : prevHistory;
         return {
           youWins: prev.youWins + (update.youWin ?? 0),
           aanyaWins: prev.aanyaWins + (update.aanyaWin ?? 0),
@@ -1185,6 +1258,7 @@ export default function App() {
           lovePoints: prev.lovePoints + (update.lovePoints ?? 0),
           currentStreak: nextStreak,
           bestStreak: Math.max(prev.bestStreak, nextStreak),
+          gameHistory: nextHistory,
         };
       });
     },
@@ -1211,8 +1285,8 @@ export default function App() {
   }, []);
 
   const handleStartCoupleGame = useCallback(
-    async (kind: CoupleGameKind) => {
-      if (isSending) return;
+    async (kind: CoupleGameKind, options?: { bypassSending?: boolean }) => {
+      if (isSending && !options?.bypassSending) return;
       unlockAudio();
       setExtrasOpen(false);
       setEmojiOpen(false);
@@ -1362,6 +1436,8 @@ export default function App() {
     [getRecentGamePrompts, isMuted, isSending, memories, mood, userName]
   );
 
+  startCoupleGameRef.current = handleStartCoupleGame;
+
   // Drive Aanya's Tic-Tac-Toe move reliably whenever any board is waiting on Aanya (even after reload)
   useEffect(() => {
     const pendingGameMsg = messages.find(
@@ -1404,9 +1480,28 @@ export default function App() {
       );
 
       if (check.winner === 'aanya') {
-        awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 5, streakResult: 'miss' });
+        awardScoreboard({
+          aanyaWin: 1,
+          played: 1,
+          lovePoints: 5,
+          streakResult: 'miss',
+          historyEntry: {
+            kind: 'tictactoe',
+            outcome: 'aanya_won',
+            summary: 'Heart vs Kiss: Aanya won',
+          },
+        });
       } else if (check.winner === 'draw') {
-        awardScoreboard({ played: 1, lovePoints: 5, streakResult: 'keep' });
+        awardScoreboard({
+          played: 1,
+          lovePoints: 5,
+          streakResult: 'keep',
+          historyEntry: {
+            kind: 'tictactoe',
+            outcome: 'draw',
+            summary: 'Heart vs Kiss: Draw',
+          },
+        });
       }
       playReceiveChime(isMuted);
     }, 420);
@@ -1464,9 +1559,28 @@ export default function App() {
         );
 
         if (check.winner === 'user') {
-          awardScoreboard({ youWin: 1, played: 1, lovePoints: 15, streakResult: 'hit' });
+          awardScoreboard({
+            youWin: 1,
+            played: 1,
+            lovePoints: 15,
+            streakResult: 'hit',
+            historyEntry: {
+              kind: 'tictactoe',
+              outcome: 'you_won',
+              summary: 'Heart vs Kiss: Partner won (Aanya lost)',
+            },
+          });
         } else if (check.winner === 'draw') {
-          awardScoreboard({ played: 1, lovePoints: 5, streakResult: 'keep' });
+          awardScoreboard({
+            played: 1,
+            lovePoints: 5,
+            streakResult: 'keep',
+            historyEntry: {
+              kind: 'tictactoe',
+              outcome: 'draw',
+              summary: 'Heart vs Kiss: Draw',
+            },
+          });
         }
         playSendPop(isMuted);
       },
@@ -1516,6 +1630,13 @@ export default function App() {
           played: 1,
           lovePoints: isMatch ? 12 : 6,
           streakResult: isMatch ? 'hit' : 'miss',
+          historyEntry: {
+            kind: 'this_or_that',
+            outcome: 'played',
+            summary: isMatch
+              ? 'Couple Poll: Matched picks together'
+              : 'Couple Poll: Different picks',
+          },
         });
       },
 
@@ -1613,7 +1734,16 @@ export default function App() {
                 : msg
             )
           );
-          awardScoreboard({ played: 1, lovePoints: 10, streakResult: 'hit' });
+          awardScoreboard({
+            played: 1,
+            lovePoints: 10,
+            streakResult: 'hit',
+            historyEntry: {
+              kind: 'truth_or_dare',
+              outcome: 'played',
+              summary: `Truth or Dare: Played a ${mode} round`,
+            },
+          });
         }
         setReplyTarget({
           id: messageId,
@@ -1652,6 +1782,13 @@ export default function App() {
           played: 1,
           lovePoints: isCorrect ? 15 : 5,
           streakResult: isCorrect ? 'hit' : 'miss',
+          historyEntry: {
+            kind: 'quiz',
+            outcome: isCorrect ? 'you_won' : 'aanya_won',
+            summary: isCorrect
+              ? 'Love Quiz: Partner answered right and won'
+              : 'Love Quiz: Partner guessed wrong (Aanya won)',
+          },
         });
       },
 
@@ -1759,9 +1896,29 @@ export default function App() {
             );
 
             if (nextStatus === 'won') {
-              awardScoreboard({ youWin: 1, played: 1, lovePoints: 25, streakResult: 'hit' });
+              awardScoreboard({
+                youWin: 1,
+                played: 1,
+                lovePoints: 25,
+                streakResult: 'hit',
+                historyEntry: {
+                  kind: 'twenty_questions',
+                  outcome: 'you_won',
+                  summary: '20 Questions: Partner guessed right and won',
+                },
+              });
             } else if (nextStatus === 'lost') {
-              awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 8, streakResult: 'miss' });
+              awardScoreboard({
+                aanyaWin: 1,
+                played: 1,
+                lovePoints: 8,
+                streakResult: 'miss',
+                historyEntry: {
+                  kind: 'twenty_questions',
+                  outcome: 'aanya_won',
+                  summary: '20 Questions: Aanya won (partner ran out of guesses)',
+                },
+              });
             }
             playReceiveChime(isMuted);
           })
@@ -1797,7 +1954,17 @@ export default function App() {
               : msg
           )
         );
-        awardScoreboard({ aanyaWin: 1, played: 1, lovePoints: 5, streakResult: 'miss' });
+        awardScoreboard({
+          aanyaWin: 1,
+          played: 1,
+          lovePoints: 5,
+          streakResult: 'miss',
+          historyEntry: {
+            kind: 'twenty_questions',
+            outcome: 'aanya_won',
+            summary: '20 Questions: Aanya won (partner gave up)',
+          },
+        });
       },
 
       onTwentyQuestionsNext: (messageId) => {
@@ -1896,6 +2063,11 @@ export default function App() {
             played: 1,
             lovePoints: 10 + matches * 4,
             streakResult: won ? 'hit' : 'keep',
+            historyEntry: {
+              kind: 'rapid_fire',
+              outcome: won ? 'you_won' : 'aanya_won',
+              summary: `Rapid-Fire: ${matches}/${g.questions.length} matched (${won ? 'Partner won' : 'Aanya won'})`,
+            },
           });
           playReceiveChime(isMuted);
         }
@@ -1979,7 +2151,17 @@ export default function App() {
                   : msg
               )
             );
-            awardScoreboard({ youWin: 1, played: 1, lovePoints: 15, streakResult: 'hit' });
+            awardScoreboard({
+              youWin: 1,
+              played: 1,
+              lovePoints: 15,
+              streakResult: 'hit',
+              historyEntry: {
+                kind: 'complete_shayari',
+                outcome: 'you_won',
+                summary: 'Shayari Game: Partner completed a shayari line',
+              },
+            });
             playReceiveChime(isMuted);
           })
           .catch(() => {
@@ -2026,6 +2208,88 @@ export default function App() {
                   ? { ...msg, game: { ...msg.game, isLoadingNext: false } }
                   : msg
               )
+            );
+          });
+      },
+
+      onGameChatSend: (messageId, text) => {
+        unlockAudio();
+        const existing = messagesRef.current.find((m) => m.id === messageId);
+        if (!existing?.game || existing.game.kind === 'twenty_questions') return;
+        const cleaned = text.trim();
+        if (!cleaned || existing.game.isChatLoading) return;
+
+        const prevLog = existing.game.chatLog ?? [];
+        const nextLog = [...prevLog, { sender: 'user' as const, text: cleaned }].slice(-16);
+        const gameSnapshot = existing.game;
+
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
+              return msg;
+            }
+            return {
+              ...msg,
+              game: {
+                ...msg.game,
+                chatLog: nextLog,
+                isChatLoading: true,
+              },
+            };
+          })
+        );
+        playSendPop(isMuted);
+
+        const sb = scoreboardRef.current;
+        const scoreboardSummary =
+          sb.gamesPlayed > 0 || sb.youWins > 0 || sb.aanyaWins > 0
+            ? `Partner ${sb.youWins} wins – Aanya ${sb.aanyaWins} wins (${sb.gamesPlayed} played, best streak ${sb.bestStreak})`
+            : '';
+
+        void fetchGameChatReply({
+          gameKind: gameSnapshot.kind,
+          gameTitle: getGameDisplayName(gameSnapshot.kind),
+          gameStateSummary: summarizeActiveGame(gameSnapshot),
+          scoreboardSummary,
+          chatLog: prevLog.slice(-8),
+          userMessage: cleaned,
+          mood,
+          userName: userName.trim(),
+          sessionId: chatSessionIdRef.current,
+        })
+          .then((replyText) => {
+            setMessages((prev) =>
+              prev.map((msg) => {
+                if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
+                  return msg;
+                }
+                const curLog = msg.game.chatLog ?? [];
+                return {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    chatLog: [...curLog, { sender: 'aanya' as const, text: replyText }].slice(-16),
+                    isChatLoading: false,
+                  },
+                };
+              })
+            );
+            playReceiveChime(isMuted);
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((msg) => {
+                if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
+                  return msg;
+                }
+                return {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    isChatLoading: false,
+                  },
+                };
+              })
             );
           });
       },

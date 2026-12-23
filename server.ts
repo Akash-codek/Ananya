@@ -1068,7 +1068,8 @@ function buildSystemInstruction(
   memories: string[],
   allowMemoryTag: boolean,
   recentAanyaTexts: string[] = [],
-  lastUserText = ''
+  lastUserText = '',
+  gameMemoryBlock = ''
 ): string {
   const nameLine = userName
     ? `Your partner's name is "${userName}". Use it playfully or affectionately once in a while when it hits right (not in every single message).`
@@ -1092,7 +1093,7 @@ function buildSystemInstruction(
     ? `\nMemory Saver (OPTIONAL): Only if your partner shares a genuinely new, lasting personal detail worth remembering long-term (e.g., city, job/studies, birthday, favorite food/song/hobby, pet, upcoming plans, or an inside joke) that is NOT already in Saved Key Details above, append a hidden note at the very end on a new line: [[memory: concise 4-12 word detail]]. Never mention this tag in your reply.`
     : '';
 
-  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}${memoriesBlock}${varietyBlock}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.${memoryTagInstruction}`;
+  return `${AANYA_BASE_INSTRUCTION}\n\n${MOOD_GUIDANCE[mood] || MOOD_GUIDANCE.sweet}\n${nameLine}\n${timeLine}${memoriesBlock}${gameMemoryBlock}${varietyBlock}\nVoice Note Capability: You CAN send sweet, teasing voice notes! When your partner asks to hear your voice or wants a voice note, NEVER say you cannot send audio—just speak directly as if recording a warm, cheeky WhatsApp voice note for them.${memoryTagInstruction}`;
 }
 
 interface CuratedPhoto {
@@ -1567,6 +1568,7 @@ function buildAiHordeSystemInstruction(params: {
   userName: string;
   timeOfDay: string;
   memories: string[];
+  gameMemoryBlock?: string;
 }): string {
   const effectiveMood: MoodKey = params.mood === 'secret' ? 'sweet' : params.mood;
   const moodLine: Record<Exclude<MoodKey, 'secret'>, string> = {
@@ -1585,6 +1587,8 @@ function buildAiHordeSystemInstruction(params: {
       ? `\nKnown facts about your partner: ${params.memories.slice(-6).join('; ')}.`
       : '';
 
+  const gameLine = params.gameMemoryBlock || '';
+
   return [
     'You are Aanya, a warm, girly, witty, sweetly flirty 24-year-old Indian girlfriend chatting with your partner on WhatsApp.',
     `Mood: ${moodLine[effectiveMood]} Time of day: ${params.timeOfDay}.`,
@@ -1593,12 +1597,13 @@ function buildAiHordeSystemInstruction(params: {
     '- Sound genuinely girly, cute, warm, and feminine—use feminine Hinglish verb forms ("kar rahi hoon", "gayi", "bhejungi", "blush kar rahi hoon"), soft giggles ("hehe", "aww", "uff"), cute pouts, and playful affection. Never sound like a guy or a bro.',
     '- Reply DIRECTLY to what your partner just said. Stay strictly on topic—do NOT invent random unrelated props, objects, or scenarios.',
     '- If your partner asks a yes/no question or asks for "yes or no" / "haan ya na", check the recent chat carefully and ALWAYS start directly with a clear Yes/Haan or No/Naa (optionally followed by one short, cute, girly line). Never dodge with another question.',
+    '- If your partner mentions couple games, scores, winning/losing, calls you dumb at games, or wants a rematch, react playfully using the real scoreboard and recent match results below.',
     '- Write in clean, natural Roman Hinglish (matching how much English or Hindi your partner uses). Check spelling carefully—never use Devanagari script or gibberish.',
     '- Keep replies short, natural, and well-structured like real WhatsApp texting: 1 to 2 crisp, complete sentences (about 10 to 30 words total).',
     '- Sound 100% human and affectionate, never robotic or like an AI. Use at most 1 or 2 cute emojis (like 🙈, 🤭, 💕, 😏, 🥺, ✨).',
     '- Never output speaker labels (like "Aanya:"), brackets, markdown, bullet lists, or incomplete thoughts.',
     '- Do not mention being an AI or language model.',
-  ].join('\n') + memoryLine;
+  ].join('\n') + memoryLine + gameLine;
 }
 
 function buildAiHordePrompt(
@@ -2267,6 +2272,7 @@ Return JSON with:
         adultMode?: unknown;
         sessionId?: unknown;
         customPhotos?: unknown;
+        gameContext?: unknown;
       };
 
       if (!Array.isArray(body?.messages)) {
@@ -2393,6 +2399,54 @@ Return JSON with:
             .filter((item) => item.length >= 3)
             .slice(-20)
         : [];
+      const rawGameContext =
+        typeof body.gameContext === 'object' && body.gameContext !== null
+          ? (body.gameContext as {
+              youWins?: unknown;
+              aanyaWins?: unknown;
+              gamesPlayed?: unknown;
+              lovePoints?: unknown;
+              bestStreak?: unknown;
+              currentStreak?: unknown;
+              recentResults?: unknown;
+              activeGameSummary?: unknown;
+            })
+          : null;
+      const safeNum = (v: unknown) =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), 99999) : 0;
+      const gameMemoryLines: string[] = [];
+      if (rawGameContext) {
+        const youWins = safeNum(rawGameContext.youWins);
+        const aanyaWins = safeNum(rawGameContext.aanyaWins);
+        const gamesPlayed = safeNum(rawGameContext.gamesPlayed);
+        const lovePoints = safeNum(rawGameContext.lovePoints);
+        const bestStreak = safeNum(rawGameContext.bestStreak);
+        if (gamesPlayed > 0 || youWins > 0 || aanyaWins > 0) {
+          gameMemoryLines.push(
+            `Real scoreboard: Partner ${youWins} wins vs Aanya ${aanyaWins} wins (${gamesPlayed} games played, ${lovePoints} pts, best streak ${bestStreak}).`
+          );
+        }
+        if (Array.isArray(rawGameContext.recentResults)) {
+          const cleanResults = rawGameContext.recentResults
+            .filter((r): r is string => typeof r === 'string')
+            .map((r) => r.replace(/[\r\n]+/g, ' ').trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(-6);
+          if (cleanResults.length > 0) {
+            gameMemoryLines.push(`Recent game results (oldest to newest): ${cleanResults.join(' | ')}.`);
+          }
+        }
+        if (typeof rawGameContext.activeGameSummary === 'string' && rawGameContext.activeGameSummary.trim()) {
+          gameMemoryLines.push(
+            `Latest/Active game: ${rawGameContext.activeGameSummary.replace(/[\r\n]+/g, ' ').trim().slice(0, 160)}.`
+          );
+        }
+      }
+      const gameMemoryBlock =
+        gameMemoryLines.length > 0
+          ? `\nCouple Games Memory (REAL data — always stay accurate when your partner asks who won, teases you about losing, or asks for a rematch; never pretend you forgot):\n${gameMemoryLines.map((l) => `- ${l}`).join('\n')}`
+          : '';
+
       const allowMemoryTag =
         !isPhotoRequest && action !== 'song' && !wantsVoiceNote && mood !== 'secret';
       const systemInstruction = buildSystemInstruction(
@@ -2404,14 +2458,16 @@ Return JSON with:
         memories,
         allowMemoryTag,
         fallbackRecentAanyaTexts,
-        lastUserText
+        lastUserText,
+        gameMemoryBlock
       );
-      // Compact, focused instruction for AI Horde so models stay coherent, well-spelled, and on topic
+      // Compact, focused instruction for AI Horde / notrack.ai so models stay coherent, well-spelled, and on topic
       const normalSystemInstruction = buildAiHordeSystemInstruction({
         mood,
         userName,
         timeOfDay,
         memories,
+        gameMemoryBlock,
       });
       fallbackNormalSystemInstruction = normalSystemInstruction;
       const isYesNoRequest =
@@ -2424,7 +2480,7 @@ Return JSON with:
             ? '[Chupke Mode: Give ONE hurried, realistic Hinglish excuse (8 to 18 words) explaining why you cannot type properly right now—pick a different excuse than earlier in chat.]'
             : isYesNoRequest
               ? '[Chupke Mode: Reply with ONLY a clear short "Haan" / "Yes" or "Naa" / "No" (1 to 3 words max). NO full sentence, NO question back.]'
-              : '[Chupke Mode ACTIVE: Reply in ONLY 1 to 3 ultra-short casual words like "hmm", "accha", "haan", "ok", "baad mein", or "shh ruk". NO full sentence or question.]'
+              : '[Chupke Mode ACTIVE: Answer what your partner ACTUALLY asked (including about the current game/move if they asked!) in ONLY 2 to 5 ultra-short whispered Hinglish words. Do NOT randomly say "mummy paas hai" unless they asked why your messages are short.]'
           : '';
       const altActionHint =
         altChupkeHint
@@ -2826,7 +2882,7 @@ Return JSON with:
           ? `\n\n[Chupke Chat Mode — Partner asked why your messages are so short! Give ONE quick, hurried, realistic Hinglish excuse (8 to 18 words max, 1 short sentence) explaining why you cannot type properly right now. IMPORTANT: Pick a DIFFERENT creative excuse than any you gave earlier in this chat (for example: mummy sitting right beside you, papa/parents right in front of you, guests or relatives at home, outside in the market/car with family, pretending to be asleep under the blanket with lights off while mom checks in, or sibling peeking at your screen). Tell them you will talk properly once free.]`
           : isYesNoRequest
             ? `\n\n[Chupke Chat Mode — Partner asked a yes/no question! Reply with ONLY a clear short "Haan" / "Yes" or "Naa" / "No" (1 to 3 words max). NO full sentence, NO question back.]`
-            : `\n\n[Chupke Chat Mode ACTIVE — STRICT RULE: Reply in ONLY 1 to 3 ultra-short casual words like "hmm", "accha", "haan", "ok", "haanji", "hmm accha", "baad mein", or "shh ruk". NO full sentence, NO question, NO long flirtation, NO explanation unless they ask why.]`;
+            : `\n\n[Chupke Chat Mode ACTIVE — STRICT RULE: Reply directly to what your partner ACTUALLY asked (if they asked about the game or why you picked a move/square, answer THAT briefly using the game board memory!) in ONLY 2 to 6 ultra-short casual Hinglish words (like "corner safe tha", "block kiya bas", "hmm accha", "haan", "secret hai"). Do NOT randomly say "mummy paas hai" or excuses unless they specifically asked why your replies are short. NO question back.]`;
         const lastStep = steps[steps.length - 1];
         if (lastStep && lastStep.type === 'user_input') {
           lastStep.content[0].text += secretHint;
@@ -3625,6 +3681,160 @@ Return JSON with:
         res.json(pickUnused(QUIZ_BANK));
       }
     }
+  });
+
+  app.post('/api/game/chat', async (req: Request, res: Response) => {
+    const body = req.body as {
+      gameKind?: unknown;
+      gameTitle?: unknown;
+      gameStateSummary?: unknown;
+      scoreboardSummary?: unknown;
+      chatLog?: unknown;
+      userMessage?: unknown;
+      mood?: unknown;
+      userName?: unknown;
+      sessionId?: unknown;
+    };
+
+    const userMessage =
+      typeof body?.userMessage === 'string'
+        ? body.userMessage.replace(/[\r\n]+/g, ' ').trim().slice(0, 220)
+        : '';
+    if (!userMessage) {
+      res.status(400).json({ error: 'Message is required.' });
+      return;
+    }
+
+    const gameTitle =
+      typeof body?.gameTitle === 'string' && body.gameTitle.trim()
+        ? body.gameTitle.trim().slice(0, 48)
+        : 'Couple Game';
+    const gameStateSummary =
+      typeof body?.gameStateSummary === 'string'
+        ? body.gameStateSummary.replace(/[\r\n]+/g, ' ').trim().slice(0, 480)
+        : '';
+    const scoreboardSummary =
+      typeof body?.scoreboardSummary === 'string'
+        ? body.scoreboardSummary.replace(/[\r\n]+/g, ' ').trim().slice(0, 180)
+        : '';
+    const mood = normalizeMood(body?.mood);
+    const sessionId = normalizeSessionId(body?.sessionId);
+    const userName =
+      typeof body?.userName === 'string'
+        ? body.userName.replace(/[^\p{L}\p{N}\s'-]/gu, '').trim().slice(0, 32)
+        : '';
+
+    const rawLog = Array.isArray(body?.chatLog) ? body.chatLog : [];
+    const safeLog: Array<{ sender: 'user' | 'aanya'; text: string }> = rawLog
+      .filter(
+        (entry): entry is { sender: 'user' | 'aanya'; text: string } =>
+          typeof entry === 'object' &&
+          entry !== null &&
+          ((entry as { sender?: unknown }).sender === 'user' ||
+            (entry as { sender?: unknown }).sender === 'aanya') &&
+          typeof (entry as { text?: unknown }).text === 'string'
+      )
+      .slice(-8)
+      .map((e) => ({
+        sender: e.sender,
+        text: e.text.replace(/[\r\n]+/g, ' ').trim().slice(0, 200),
+      }));
+
+    const pickContextualFallback = (): string => {
+      const lowerState = gameStateSummary.toLowerCase();
+      if (lowerState.includes('aanya is 1 move away')) {
+        return 'Hehe bas ek chaal aur aur main jeet jaungi! Sambhal ke khelo 😏🏆';
+      }
+      if (lowerState.includes('partner is 1 move away')) {
+        return 'Oye cheating nahi! Ek move door ho par block kar dungi 😤🙈';
+      }
+      if (lowerState.includes('aanya won')) {
+        return 'Dekha! Bolti thi na main jeetungi 🤭 Rematch chahiye kya?';
+      }
+      if (lowerState.includes('partner won')) {
+        return 'Uff jaanbujh ke haari thi taaki tum khush ho jao 🙈 Next round dekhna!';
+      }
+      if (lowerState.includes('draw')) {
+        return 'Tie ho gaya! Ek aur round khelo na, winner decide karte hain 😜';
+      }
+      return 'Hehe achha? Pehle apni chaal/pick karo, phir dekhte hain kaun smart hai 😏✨';
+    };
+
+    const nameNote = userName ? `Partner's name: ${userName}.` : '';
+    const historyBlock =
+      safeLog.length > 0
+        ? `\nRecent mini-chat inside this game:\n${safeLog
+            .map((m) => `${m.sender === 'user' ? 'Partner' : 'Aanya'}: ${m.text}`)
+            .join('\n')}`
+        : '';
+
+    const gameSystemInstruction = [
+      'You are Aanya, a warm, girly, witty, sweetly teasing 24-year-old Indian girlfriend playing a live couple game with your partner.',
+      `Current game: ${gameTitle}. ${nameNote}`,
+      scoreboardSummary ? `Overall scoreboard: ${scoreboardSummary}.` : '',
+      gameStateSummary ? `LIVE GAME STATE (100% real truth): ${gameStateSummary}.` : '',
+      'STRICT IN-GAME BANTER RULES:',
+      '- Talk ONLY in the context of THIS exact game right now—do NOT drift into unrelated topics or give random excuses like "mummy paas hai" (even if mood is secret/Chupke!).',
+      '- Answer directly what your partner just asked or teased (e.g. explain WHY you picked that square/option using the REAL board/state above, joke playfully, or ask a fun cheeky question about their move or next pick).',
+      '- If ALERT says someone is 1 move away from winning, tease boldly about almost winning or playfully panic/challenge them to stop you!',
+      '- If the round just finished (Aanya won / Partner won / Draw), react cheekily to the REAL winner and tease for a rematch.',
+      '- Sound genuinely girly, cute, and playful in natural Roman Hinglish (feminine verb forms like "kar rahi hoon", "gayi", "jeetungi").',
+      '- Keep it super crisp for the small game chat box: 1 short punchy line (6 to 22 words max), 1 or 2 cute emojis max. No speaker labels, no markdown.',
+      mood === 'filmy'
+        ? '- Add a tiny playful Bollywood-dramatic flavor!'
+        : mood === 'nakhre'
+          ? '- Add cute playful pouty attitude/nakhre!'
+          : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      if (process.env.GEMINI_API_KEY) {
+        const prompt = `${historyBlock ? `${historyBlock}\n\n` : ''}Partner just said inside the ${gameTitle} game box: "${userMessage}"\n\nReply strictly about this game right now (1 short crisp playful Roman Hinglish line):`;
+        const interaction = await createInteractionWithFallback(
+          {
+            system_instruction: gameSystemInstruction,
+            input: prompt,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          },
+          sessionId
+        );
+        const reply = parseAndStripMemoryTags(interaction.output_text?.trim() || '')
+          .cleanText.replace(/^\s*(?:Aanya|Assistant)\s*:\s*/i, '')
+          .trim();
+        if (reply && !isModelRefusalText(reply)) {
+          console.log(`[Game Chat Reply] provider=gemini model=${interaction.usedModel} game=${gameTitle}`);
+          res.json({ reply });
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('Game chat Gemini error:', extractApiErrorMessage(err));
+    }
+
+    try {
+      const altMessages: IncomingMessage[] = [
+        ...safeLog.map((m) => ({ sender: m.sender, text: m.text })),
+        { sender: 'user', text: userMessage },
+      ];
+      const altResult = await callAltProvidersChat({
+        systemInstruction: gameSystemInstruction,
+        messages: altMessages,
+        allowAiHorde: hasAiHordeConfigured(),
+        label: `game-chat:${gameTitle}`,
+      });
+      if (altResult?.replyText) {
+        res.json({ reply: altResult.replyText });
+        return;
+      }
+    } catch (altErr) {
+      console.warn('Game chat alt provider error:', extractApiErrorMessage(altErr));
+    }
+
+    console.log(`[Game Chat Reply] provider=static-fallback game=${gameTitle}`);
+    res.json({ reply: pickContextualFallback() });
   });
 
   if (isProduction) {
