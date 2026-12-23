@@ -110,6 +110,13 @@ import {
   saveCoupleScoreboard,
   summarizeActiveGame,
 } from './utils/coupleGames';
+import {
+  detectAanyaPromise,
+  detectUserDirectActionRequest,
+  isUserConfirmingPendingAction,
+  pickTeaseMessage,
+  type PendingAction,
+} from './utils/actionPromises';
 
 function formatStatusTime(timestamp?: number): string {
   if (!timestamp) return 'Today';
@@ -355,6 +362,24 @@ export default function App() {
   const [callSessionId, setCallSessionId] = useState<string>('');
   const callSessionIdRef = useRef<string>('');
   const backfilledPhotoIdsRef = useRef<Set<string>>(new Set());
+  const pendingActionRef = useRef<PendingAction | null>(null);
+  const sendMessageRef = useRef<
+    ((
+      rawText: string,
+      options?: {
+        requestPhoto?: boolean;
+        action?: SpecialAction;
+        overrideReplyTo?: ReplyQuote;
+        isVoiceNote?: boolean;
+        voiceDuration?: number;
+        skipAutoSpeak?: boolean;
+        bypassSending?: boolean;
+        skipTease?: boolean;
+        silentUserTurn?: boolean;
+      }
+    ) => Promise<string | null>) | null
+  >(null);
+  const actionFollowupTimerRef = useRef<number | null>(null);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -718,6 +743,65 @@ export default function App() {
     }, 950);
   }, []);
 
+  const openVoiceCall = useCallback(() => {
+    unlockAudio();
+    unlockSpeechAudio();
+    stopSpeaking();
+    setSpeakingId(null);
+    const nextCallSessionId = createId('call');
+    callSessionIdRef.current = nextCallSessionId;
+    setCallSessionId(nextCallSessionId);
+    setCallOpen(true);
+  }, []);
+
+  const triggerPromisedAction = useCallback(
+    (pending: PendingAction, opts?: { skipTease?: boolean; delayMs?: number }) => {
+      if (actionFollowupTimerRef.current) {
+        window.clearTimeout(actionFollowupTimerRef.current);
+        actionFollowupTimerRef.current = null;
+      }
+
+      if (!opts?.skipTease) {
+        const teaseText = pickTeaseMessage(pending.type, mood);
+        const teaseMsg: ChatMessage = {
+          id: createId('aanya'),
+          sender: 'aanya',
+          text: teaseText,
+          timestamp: Date.now(),
+          status: 'read',
+        };
+        setMessages((prev) => [...prev.filter((m) => !m.isError), teaseMsg]);
+        playReceiveChime(isMuted);
+      }
+
+      const delayMs = opts?.delayMs ?? 780;
+      actionFollowupTimerRef.current = window.setTimeout(() => {
+        actionFollowupTimerRef.current = null;
+        if (pending.type === 'photo') {
+          void sendMessageRef.current?.('Ek pyaari si selfie bhejo na 📸', {
+            requestPhoto: true,
+            bypassSending: true,
+            skipTease: true,
+            silentUserTurn: true,
+          });
+        } else if (pending.type === 'voice') {
+          void sendMessageRef.current?.('Apni voice note sunao na', {
+            bypassSending: true,
+            skipTease: true,
+            silentUserTurn: true,
+          });
+        } else if (pending.type === 'call') {
+          openVoiceCall();
+        } else if (pending.type === 'game') {
+          void startCoupleGameRef.current?.(pending.gameKind ?? 'tictactoe', {
+            bypassSending: true,
+          });
+        }
+      }, delayMs);
+    },
+    [isMuted, mood, openVoiceCall]
+  );
+
   const sendMessage = useCallback(
     async (
       rawText: string,
@@ -728,24 +812,69 @@ export default function App() {
         isVoiceNote?: boolean;
         voiceDuration?: number;
         skipAutoSpeak?: boolean;
+        bypassSending?: boolean;
+        skipTease?: boolean;
+        silentUserTurn?: boolean;
       }
     ): Promise<string | null> => {
       const requestPhoto = Boolean(options?.requestPhoto);
       const action = options?.action;
       const isVoiceNote = Boolean(options?.isVoiceNote);
       const voiceDuration = options?.voiceDuration;
+      const bypassSending = Boolean(options?.bypassSending);
+      const skipTease = Boolean(options?.skipTease);
+      const silentUserTurn = Boolean(options?.silentUserTurn);
       const activeReply = options?.overrideReplyTo ?? replyTarget ?? undefined;
       const trimmed = rawText.trim();
-      if ((!trimmed && !requestPhoto && !action) || isSending) return null;
+      if ((!trimmed && !requestPhoto && !action) || (isSending && !bypassSending)) return null;
 
       unlockAudio();
-      playSendPop(isMuted);
+      if (!silentUserTurn) {
+        playSendPop(isMuted);
+      }
       setEmojiOpen(false);
       setExtrasOpen(false);
       setVoiceNotice(null);
       setLastFailedPayload(null);
 
       const userText = trimmed || 'Ek pyaari si selfie bhejo na 📸';
+
+      // Handle user confirming a previously promised action or making a direct photo/call/voice request:
+      // send one teasing line first, then execute the real action automatically.
+      if (!requestPhoto && !action && !isVoiceNote && !skipTease && !bypassSending) {
+        const pending = pendingActionRef.current;
+        const confirmedPending =
+          pending && isUserConfirmingPendingAction(userText, pending.type) ? pending : null;
+        const directRequest = confirmedPending ? null : detectUserDirectActionRequest(userText);
+
+        if (confirmedPending || directRequest) {
+          const userMsgId = createId('user');
+          const userMessage: ChatMessage = {
+            id: userMsgId,
+            sender: 'user',
+            text: userText,
+            timestamp: Date.now(),
+            status: 'read',
+            replyTo: activeReply,
+          };
+          setMessages((prev) => [...prev.filter((m) => !m.isError), userMessage]);
+          setInputValue('');
+          setReplyTarget(null);
+          pendingActionRef.current = null;
+
+          const targetAction: PendingAction =
+            confirmedPending ?? { type: directRequest! };
+          window.setTimeout(() => {
+            triggerPromisedAction(targetAction, { skipTease: false, delayMs: 820 });
+          }, 260);
+          return null;
+        }
+        // Clear stale pending action when user moves on to an unrelated message.
+        if (pending) {
+          pendingActionRef.current = null;
+        }
+      }
+
       const userMsgId = createId('user');
       const userMessage: ChatMessage = {
         id: userMsgId,
@@ -758,12 +887,14 @@ export default function App() {
         voiceDuration,
       };
 
-      const cleanHistory = messages.filter((m) => !m.isError);
+      const cleanHistory = messagesRef.current.filter((m) => !m.isError);
       const nextHistoryForApi = [...cleanHistory, userMessage];
 
-      setMessages((prev) => [...prev.filter((m) => !m.isError), userMessage]);
-      setInputValue('');
-      setReplyTarget(null);
+      if (!silentUserTurn) {
+        setMessages((prev) => [...prev.filter((m) => !m.isError), userMessage]);
+        setInputValue('');
+        setReplyTarget(null);
+      }
       setIsSending(true);
 
       if (requestPhoto) setPresence('Sending a photo...');
@@ -904,19 +1035,23 @@ export default function App() {
         window.clearTimeout(readTimer);
 
         setMessages((prev) => [
-          ...prev.map((m) => (m.id === userMsgId ? { ...m, status: 'read' as const } : m)),
+          ...prev.map((m) =>
+            !silentUserTurn && m.id === userMsgId ? { ...m, status: 'read' as const } : m
+          ),
           replyMessage,
         ]);
         playReceiveChime(isMuted);
 
-        // Auto-open floating game card when partner challenges, taunts, asks for a rematch, or says "ok play karo"
+        // Auto-open game card or follow through on Aanya's own promises (photo, voice, call, rematch)
+        let launchedGameOnTurn = false;
+        const recentGameMsg = [...cleanHistory].reverse().find((m) => Boolean(m.game));
+        const historyEntries = scoreboardRef.current.gameHistory ?? [];
+        const lastGameKind =
+          recentGameMsg?.game?.kind ??
+          (historyEntries.length > 0 ? historyEntries[historyEntries.length - 1].kind : null);
+
         if (!requestPhoto && !action && !isVoiceNote && mood !== 'secret') {
           const prevAanyaMsg = [...cleanHistory].reverse().find((m) => m.sender === 'aanya');
-          const recentGameMsg = [...cleanHistory].reverse().find((m) => Boolean(m.game));
-          const historyEntries = scoreboardRef.current.gameHistory ?? [];
-          const lastGameKind =
-            recentGameMsg?.game?.kind ??
-            (historyEntries.length > 0 ? historyEntries[historyEntries.length - 1].kind : null);
           const detectedKind = detectGameLaunchIntent({
             userText,
             lastAanyaText: `${prevAanyaMsg?.text ?? ''} ${replyMessage.text}`,
@@ -925,6 +1060,7 @@ export default function App() {
             gamesPlayed: scoreboardRef.current.gamesPlayed,
           });
           if (detectedKind) {
+            launchedGameOnTurn = true;
             const activeUnfinishedMsg = [...cleanHistory]
               .reverse()
               .find((m) => {
@@ -943,6 +1079,20 @@ export default function App() {
               window.setTimeout(() => {
                 void startCoupleGameRef.current?.(detectedKind, { bypassSending: true });
               }, 260);
+            }
+          }
+        }
+
+        if (!requestPhoto && !action && !isVoiceNote && !skipTease && !resolvedImageUrl && !replyIsVoiceNote) {
+          const promised = detectAanyaPromise(replyMessage.text, {
+            userText,
+            lastGameKind,
+          });
+          if (promised && !(launchedGameOnTurn && promised.type === 'game')) {
+            if (promised.immediate) {
+              triggerPromisedAction(promised, { skipTease: true, delayMs: 750 });
+            } else {
+              pendingActionRef.current = promised;
             }
           }
         }
@@ -986,8 +1136,9 @@ export default function App() {
         }
       }
     },
-    [adultMode, callOpen, customPhotos, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
+    [adultMode, callOpen, customPhotos, handleJumpToMessage, isMuted, isSending, memories, mood, replyTarget, sentPhotoIds, triggerPromisedAction, userName]
   );
+  sendMessageRef.current = sendMessage;
 
   const stopVoiceRecorder = useCallback(() => {
     if (recordingTimerRef.current) {
@@ -2163,6 +2314,18 @@ export default function App() {
               },
             });
             playReceiveChime(isMuted);
+
+            const shayariPromise = detectAanyaPromise(res.aanyaReaction, {
+              userText: lineTwo,
+              lastGameKind: 'complete_shayari',
+            });
+            if (shayariPromise) {
+              if (shayariPromise.immediate) {
+                triggerPromisedAction(shayariPromise, { skipTease: true, delayMs: 850 });
+              } else {
+                pendingActionRef.current = shayariPromise;
+              }
+            }
           })
           .catch(() => {
             setMessages((prev) =>
@@ -2275,6 +2438,18 @@ export default function App() {
               })
             );
             playReceiveChime(isMuted);
+
+            const gameChatPromise = detectAanyaPromise(replyText, {
+              userText: cleaned,
+              lastGameKind: gameSnapshot.kind,
+            });
+            if (gameChatPromise) {
+              if (gameChatPromise.immediate) {
+                triggerPromisedAction(gameChatPromise, { skipTease: true, delayMs: 800 });
+              } else {
+                pendingActionRef.current = gameChatPromise;
+              }
+            }
           })
           .catch(() => {
             setMessages((prev) =>
@@ -2294,7 +2469,7 @@ export default function App() {
           });
       },
     }),
-    [awardScoreboard, getRecentGamePrompts, isMuted, memories, mood, userName]
+    [awardScoreboard, getRecentGamePrompts, isMuted, memories, mood, triggerPromisedAction, userName]
   );
 
   const handleReplyToStatus = (replyText: string, statusCaption: string) => {
@@ -2756,16 +2931,7 @@ export default function App() {
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                unlockAudio();
-                unlockSpeechAudio();
-                stopSpeaking();
-                setSpeakingId(null);
-                const nextCallSessionId = createId('call');
-                callSessionIdRef.current = nextCallSessionId;
-                setCallSessionId(nextCallSessionId);
-                setCallOpen(true);
-              }}
+              onClick={openVoiceCall}
               aria-label="Start voice call with Aanya"
               title="Voice call"
               className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full text-[#008069] dark:text-[#00a884] hover:bg-[#e2e6ea] dark:hover:bg-[#2a3942] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00a884]"

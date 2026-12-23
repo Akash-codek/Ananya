@@ -3488,7 +3488,7 @@ Return JSON with:
         const result = await createInteractionWithFallback(
           {
             system_instruction: systemInstruction,
-            input: `You started a romantic Hinglish shayari with: "${lineOne}". Your partner completed it with: "${userLineTwo}". Give a warm, playful "Waah waah" rating ("8/10", "9/10", or "10/10") and a 1-sentence cheeky Hinglish reaction ("aanyaReaction").`,
+            input: `You started a romantic Hinglish shayari with: "${lineOne}". Your partner completed it with: "${userLineTwo}". Give a warm, playful "Waah waah" rating ("8/10", "9/10", or "10/10") and a 1-sentence cheeky Hinglish reaction ("aanyaReaction"). Use strictly Roman Hinglish or simple English words only — never use foreign words from Turkish or other languages.`,
             generation_config: { thinking_level: 'minimal' },
             store: false,
             response_format: {
