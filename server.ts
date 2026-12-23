@@ -2329,7 +2329,7 @@ Return JSON with:
       const mood: MoodKey = normalizeMood(body.mood);
       const sessionId = normalizeSessionId(body.sessionId);
       const isVoiceCall = Boolean(body.isVoiceCall);
-      const adultMode = Boolean(body.adultMode);
+      const adultMode = body.adultMode === true || body.adultMode === 'true';
 
       const userName =
         typeof body.userName === 'string'
@@ -2354,6 +2354,10 @@ Return JSON with:
         (Boolean(body.requestPhoto) || Boolean(keywordMatch) || detectPhotoIntent(lastUserText));
       const wantsVoiceNote =
         !isVoiceCall && !action && !isPhotoRequest && detectVoiceIntent(lastUserText);
+
+      console.log(
+        `[Chat Request] adultMode=${adultMode} mood=${mood} photo=${isPhotoRequest} voiceCall=${isVoiceCall} action=${action || 'none'} hasNoTrackKey=${hasNoTrackConfigured()} hasAiHordeKey=${hasAiHordeConfigured()} hasGeminiKey=${Boolean(process.env.GEMINI_API_KEY)}`
+      );
 
       // Save context so safety/empty fallbacks can match the user's message cleanly
       fallbackUserText = lastUserText;

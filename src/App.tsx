@@ -291,6 +291,7 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(loadInitialMuted);
   const [mood, setMood] = useState<AanyaMood>(loadInitialMood);
   const [adultMode, setAdultMode] = useState<boolean>(loadInitialAdultMode);
+  const adultModeRef = useRef<boolean>(adultMode);
   const lastRegularMoodRef = useRef<AanyaMood>(mood === 'secret' ? 'sweet' : mood);
   const [userName, setUserName] = useState<string>(loadUserName);
   const [memories, setMemories] = useState<string[]>(() => loadInitialMemories(messages));
@@ -400,6 +401,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    adultModeRef.current = adultMode;
     try {
       localStorage.setItem(STORAGE_KEYS.adultMode, String(adultMode));
     } catch {
@@ -408,7 +410,11 @@ export default function App() {
   }, [adultMode]);
 
   const handleToggleAdultMode = useCallback(() => {
-    setAdultMode((prev) => !prev);
+    setAdultMode((prev) => {
+      const next = !prev;
+      adultModeRef.current = next;
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -813,7 +819,7 @@ export default function App() {
             aiDescription,
           })),
           mood,
-          adultMode,
+          adultMode: adultModeRef.current,
           userName: userName.trim(),
           memories: memoriesForTurn,
           action,
@@ -925,7 +931,7 @@ export default function App() {
         }
       }
     },
-    [callOpen, customPhotos, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
+    [adultMode, callOpen, customPhotos, isMuted, isSending, memories, messages, mood, replyTarget, sentPhotoIds, userName]
   );
 
   const stopVoiceRecorder = useCallback(() => {
