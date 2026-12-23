@@ -359,6 +359,15 @@ export default function App() {
   const startCoupleGameRef = useRef<
     ((kind: CoupleGameKind, options?: { bypassSending?: boolean }) => Promise<void>) | null
   >(null);
+  const gameActionsRef = useRef<{
+    onTicTacToeReset: (messageId: string) => void;
+    onThisOrThatNext: (messageId: string) => void;
+    onTruthOrDarePickMode: (messageId: string, mode: 'truth' | 'dare') => void;
+    onQuizNext: (messageId: string) => void;
+    onTwentyQuestionsNext: (messageId: string) => void;
+    onRapidFireReplay: (messageId: string) => void;
+    onShayariNext: (messageId: string) => void;
+  } | null>(null);
   const chatSessionIdRef = useRef<string>(createId('chat'));
   const [callSessionId, setCallSessionId] = useState<string>('');
   const callSessionIdRef = useRef<string>('');
@@ -794,13 +803,41 @@ export default function App() {
         } else if (pending.type === 'call') {
           openVoiceCall();
         } else if (pending.type === 'game') {
-          void startCoupleGameRef.current?.(pending.gameKind ?? 'tictactoe', {
-            bypassSending: true,
-          });
+          const desiredKind: CoupleGameKind = pending.gameKind ?? 'tictactoe';
+          const list = messagesRef.current;
+          const targetMsg =
+            (pending.targetMessageId
+              ? list.find((m) => m.id === pending.targetMessageId && m.game?.kind === desiredKind)
+              : undefined) ??
+            [...list].reverse().find((m) => m.game?.kind === desiredKind);
+          const actions = gameActionsRef.current;
+
+          if (targetMsg?.game && actions) {
+            if (targetMsg.game.kind === 'tictactoe') {
+              actions.onTicTacToeReset(targetMsg.id);
+            } else if (targetMsg.game.kind === 'this_or_that') {
+              actions.onThisOrThatNext(targetMsg.id);
+            } else if (targetMsg.game.kind === 'truth_or_dare') {
+              actions.onTruthOrDarePickMode(targetMsg.id, targetMsg.game.mode ?? 'truth');
+            } else if (targetMsg.game.kind === 'quiz') {
+              actions.onQuizNext(targetMsg.id);
+            } else if (targetMsg.game.kind === 'twenty_questions') {
+              actions.onTwentyQuestionsNext(targetMsg.id);
+            } else if (targetMsg.game.kind === 'rapid_fire') {
+              actions.onRapidFireReplay(targetMsg.id);
+            } else if (targetMsg.game.kind === 'complete_shayari') {
+              actions.onShayariNext(targetMsg.id);
+            }
+            handleJumpToMessage(targetMsg.id);
+          } else {
+            void startCoupleGameRef.current?.(desiredKind, {
+              bypassSending: true,
+            });
+          }
         }
       }, delayMs);
     },
-    [isMuted, mood, openVoiceCall]
+    [handleJumpToMessage, isMuted, mood, openVoiceCall]
   );
 
   const sendMessage = useCallback(
@@ -2324,6 +2361,7 @@ export default function App() {
             const shayariPromise = detectAanyaPromise(res.aanyaReaction, {
               userText: lineTwo,
               lastGameKind: 'complete_shayari',
+              targetMessageId: messageId,
             });
             if (shayariPromise) {
               if (shayariPromise.immediate) {
@@ -2392,6 +2430,91 @@ export default function App() {
         const nextLog = [...prevLog, { sender: 'user' as const, text: cleaned }].slice(-16);
         const gameSnapshot = existing.game;
 
+        // Intercept confirmations ONLY when Aanya actually suggested/promised an action first
+        // (or when the user uses an explicit command like "pic bejo", "call karo", "voice sunao").
+        const lastAanyaGameEntry = [...prevLog].reverse().find((c) => c.sender === 'aanya');
+        const lastUserGameEntry = [...prevLog].reverse().find((c) => c.sender === 'user');
+        const localGamePromise = lastAanyaGameEntry?.text
+          ? detectAanyaPromise(lastAanyaGameEntry.text, {
+              userText: lastUserGameEntry?.text,
+              lastGameKind: gameSnapshot.kind,
+              targetMessageId: messageId,
+            })
+          : null;
+        const pendingForGameChat =
+          localGamePromise ??
+          pendingActionRef.current ??
+          detectPendingActionFromMessages(
+            messagesRef.current.filter((m) => !m.isError),
+            gameSnapshot.kind
+          );
+        const confirmedInGame =
+          pendingForGameChat && isUserConfirmingPendingAction(cleaned, pendingForGameChat.type)
+            ? pendingForGameChat
+            : null;
+        const directInGame = confirmedInGame ? null : detectUserDirectActionRequest(cleaned);
+
+        if (confirmedInGame || directInGame) {
+          const targetAction: PendingAction = confirmedInGame
+            ? {
+                ...confirmedInGame,
+                gameKind:
+                  confirmedInGame.type === 'game'
+                    ? (confirmedInGame.gameKind ?? gameSnapshot.kind)
+                    : undefined,
+                targetMessageId:
+                  confirmedInGame.type === 'game'
+                    ? (confirmedInGame.targetMessageId ?? messageId)
+                    : undefined,
+              }
+            : {
+                type: directInGame!,
+                gameKind: directInGame === 'game' ? gameSnapshot.kind : undefined,
+                targetMessageId: directInGame === 'game' ? messageId : undefined,
+              };
+          const teaseText = pickTeaseMessage(targetAction.type, mood);
+          pendingActionRef.current = null;
+
+          setMessages((prev) =>
+            prev.map((msg) => {
+              if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
+                return msg;
+              }
+              return {
+                ...msg,
+                game: {
+                  ...msg.game,
+                  chatLog: nextLog,
+                  isChatLoading: false,
+                },
+              };
+            })
+          );
+          playSendPop(isMuted);
+
+          window.setTimeout(() => {
+            setMessages((prev) =>
+              prev.map((msg) => {
+                if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
+                  return msg;
+                }
+                const curLog = msg.game.chatLog ?? [];
+                return {
+                  ...msg,
+                  game: {
+                    ...msg.game,
+                    chatLog: [...curLog, { sender: 'aanya' as const, text: teaseText }].slice(-16),
+                    isChatLoading: false,
+                  },
+                };
+              })
+            );
+            playReceiveChime(isMuted);
+            triggerPromisedAction(targetAction, { skipTease: true, delayMs: 760 });
+          }, 260);
+          return;
+        }
+
         setMessages((prev) =>
           prev.map((msg) => {
             if (msg.id !== messageId || !msg.game || msg.game.kind === 'twenty_questions') {
@@ -2448,6 +2571,7 @@ export default function App() {
             const gameChatPromise = detectAanyaPromise(replyText, {
               userText: cleaned,
               lastGameKind: gameSnapshot.kind,
+              targetMessageId: messageId,
             });
             if (gameChatPromise) {
               if (gameChatPromise.immediate) {
@@ -2477,6 +2601,7 @@ export default function App() {
     }),
     [awardScoreboard, getRecentGamePrompts, isMuted, memories, mood, triggerPromisedAction, userName]
   );
+  gameActionsRef.current = gameActions;
 
   const handleReplyToStatus = (replyText: string, statusCaption: string) => {
     void sendMessage(replyText, {
