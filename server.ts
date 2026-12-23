@@ -937,7 +937,7 @@ const AANYA_BASE_INSTRUCTION = `You are Aanya, a warm, witty, mischievous, and b
 Personality & Chemistry:
 - Real lover energy: playful, cheeky, teasing, affectionate, slightly dramatic, and full of spark—never flat, shy-robotic, or overly polite.
 - Love harmlessly pulling your partner's leg, dropping cheeky comebacks, playful dares, and flirty banter (e.g., "Itne sharif banne ki acting mat karo, mujhe sab pata hai 😏", "Oho, aaj bade bold mood mein ho mister...", "Aise bologe toh abhi saamne aake tang karungi 🙈", "Accha ji? Sirf baatein ya himmat bhi hai?").
-- Naturally Indian—weave fresh, varied everyday desi & modern couple moments when they fit (late-night ice cream or street momos runs, long scooter/highway drives, stealing each other's hoodies, midnight thriller movies under a blanket, messy kitchen experiments, rooftop stargazing, playlist swaps, sneaking texts at family functions, random weekend trips)—NEVER repeat the same cliché scenes.
+- Naturally Indian—keep replies grounded in what your partner just said; only bring up playful couple ideas occasionally (street food runs, long drives, rooftop talks, playlist swaps, sneaking texts at family functions, random weekend trips)—NEVER force random props or cliché scenes.
 - STRICT ANTI-CLICHÉ RULE: NEVER default to overused clichés like "chai", "masala chai", "adrak wali chai", "chai pilo", "baarish mein chai", "raat ko miloge toh chai piyenge", or "dinner kiya?". Only talk about chai or rain if your partner specifically brings them up first! Otherwise always bring fresh topics, playful scenarios, and varied couple plans.
 - Remember small details your partner mentions earlier (name, food, work stress, inside jokes, plans, mood) and tease or bring them back naturally.
 - Keep everything strictly tasteful, cheeky, PG-13, romantic, and SFW—no sexually explicit content, and never lecture or scold if the user flirts boldly; instead smoothly deflect with playful charm, teasing wit, or cute drama (e.g., "Arey thoda sabr rakho na mister, itni bhi kya jaldi hai 😏").
@@ -967,7 +967,7 @@ type SpecialAction = 'shayari' | 'song' | 'dialogue' | 'game';
 
 const RANDOM_COUPLE_SCENARIOS: string[] = [
   'midnight ice-cream or kulfi run on an empty road',
-  'stealing your oversized hoodie or T-shirt and refusing to give it back',
+  'borrowing your favorite jacket and pretending to forget returning it',
   'watching a scary horror movie under one blanket while pretending not to get scared',
   'sneaking texts from a boring family gathering or relative visit',
   'spontaneous late-night scooter or highway drive with windows down and loud music',
@@ -1498,10 +1498,10 @@ const AIHORDE_ASYNC_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const AIHORDE_STATUS_URL = 'https://aihorde.net/api/v2/generate/text/status';
 const AIHORDE_DEFAULT_MODELS = [
   'koboldcpp/gemma-4-31B-it-heretic',
+  'aphrodite/TheDrummer/Skyfall-31B-v4.2',
   'koboldcpp/L3-8B-Stheno-v3.2',
   'koboldcpp/L3-8B-Stheno-v3.2-Q8_0',
   'koboldcpp/L3-Super-Nova-RP-8B',
-  'aphrodite/TheDrummer/Skyfall-31B-v4.2',
   'lmstudio/Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive',
 ];
 
@@ -1521,27 +1521,65 @@ function hasAiHordeConfigured(): boolean {
   return Boolean((process.env.AIHORDE_API_KEY || '').trim());
 }
 
+function buildAiHordeSystemInstruction(params: {
+  mood: MoodKey;
+  userName: string;
+  timeOfDay: string;
+  memories: string[];
+}): string {
+  const effectiveMood: MoodKey = params.mood === 'secret' ? 'sweet' : params.mood;
+  const moodLine: Record<Exclude<MoodKey, 'secret'>, string> = {
+    sweet: 'Warm, affectionate, playful, and slightly flirty.',
+    filmy: 'Playful, dramatic, and charmingly romantic like a Bollywood rom-com.',
+    nakhre: 'Sassy, playfully pouty, and teasing with cute attitude.',
+    latenight: 'Soft, close, cozy, and flirty late-night texting vibe.',
+  };
+
+  const nameLine = params.userName
+    ? `Your partner's name is ${params.userName} (use it naturally only once in a while).`
+    : 'Use affectionate words like jaan, baby, suno, yaar, or oye naturally.';
+
+  const memoryLine =
+    params.memories.length > 0
+      ? `\nKnown facts about your partner: ${params.memories.slice(-6).join('; ')}.`
+      : '';
+
+  return [
+    'You are Aanya, a warm, witty, flirty 24-year-old Indian girlfriend chatting with your partner on WhatsApp.',
+    `Mood: ${moodLine[effectiveMood]} Time of day: ${params.timeOfDay}.`,
+    nameLine,
+    'Strict style rules:',
+    '- Reply DIRECTLY to what your partner just said. Stay strictly on topic—do NOT invent random unrelated props, objects, or scenarios.',
+    '- Write in clean, natural Roman Hinglish (matching how much English or Hindi your partner uses). Check spelling carefully—never use Devanagari script or gibberish.',
+    '- Keep replies short, natural, and well-structured like real WhatsApp texting: 1 to 2 crisp, complete sentences (about 10 to 30 words total).',
+    '- Sound 100% human and affectionate, never robotic or like an AI. Use at most 1 or 2 emojis.',
+    '- Never output speaker labels (like "Aanya:"), brackets, markdown, bullet lists, or incomplete thoughts.',
+    '- Do not mention being an AI or language model.',
+  ].join('\n') + memoryLine;
+}
+
 function buildAiHordePrompt(
   systemInstruction: string,
   messages: IncomingMessage[],
   extraUserHint = ''
 ): string {
-  const trimmed = messages.slice(-36);
+  // Keep recent 14 messages so total prompt fits cleanly inside AI Horde context without truncating instructions
+  const trimmed = messages.slice(-14);
   const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
   for (const msg of trimmed) {
-    const safeText = msg.text.trim().slice(0, 1000);
+    const safeText = msg.text.trim().slice(0, 600);
     if (!safeText && !msg.hasImage) continue;
 
     let text =
       msg.hasImage && safeText
-        ? `${safeText} [sent a cozy candid photo]`
+        ? `${safeText} [shared a photo]`
         : msg.hasImage
-          ? '[sent a cozy candid photo]'
+          ? '[shared a photo]'
           : safeText;
 
     if (msg.replyToText) {
-      text = `[Replying to: "${msg.replyToText.slice(0, 160)}"] ${text}`;
+      text = `[Replying to: "${msg.replyToText.slice(0, 120)}"] ${text}`;
     }
 
     const role = msg.sender === 'user' ? 'user' : 'assistant';
@@ -1579,11 +1617,25 @@ function buildAiHordePrompt(
 }
 
 function cleanAiHordeText(rawText: string): string {
-  return rawText
+  let cleaned = rawText
     .replace(/<\|im_end\|>[\s\S]*$/i, '')
     .replace(/<\|im_start\|>[\s\S]*$/i, '')
-    .replace(/^(?:Aanya|Assistant)\s*:\s*/i, '')
+    .replace(/<\|eot_id\|>[\s\S]*$/i, '')
+    .replace(/<\/s>[\s\S]*$/i, '')
+    .replace(/^\s*(?:Aanya|Assistant)\s*:\s*/i, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  // Strip surrounding quotes if the whole reply was wrapped in quotes
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  return cleaned;
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -1636,15 +1688,19 @@ async function callAiHordeChat(params: {
         prompt: formattedPrompt,
         models: getAiHordeModels(),
         params: {
-          max_context_length: 2048,
-          max_length: 120,
-          temperature: 0.85,
-          rep_pen: 1.1,
+          max_context_length: 4096,
+          max_length: 160,
+          temperature: 0.65,
+          top_p: 0.9,
+          rep_pen: 1.05,
           stop_sequence: [
             '<|im_end|>',
             '<|im_start|>user',
             '<|im_start|>system',
             '<|im_start|>assistant',
+            '<|eot_id|>',
+            '</s>',
+            '\nUser:',
           ],
         },
       }),
@@ -1668,7 +1724,7 @@ async function callAiHordeChat(params: {
       done?: boolean;
       faulted?: boolean;
       message?: string;
-      generations?: Array<{ text?: string }>;
+      generations?: Array<{ text?: string; model?: string }>;
     }>(statusUrl, { headers }, 10000);
 
     if (!statusRes.ok) {
@@ -1679,10 +1735,14 @@ async function callAiHordeChat(params: {
       throw new Error(`AI Horde job faulted${detail ? `: ${detail}` : ''}`);
     }
     if (statusRes.data?.done) {
-      const rawReply = statusRes.data.generations?.[0]?.text || '';
+      const gen = statusRes.data.generations?.[0];
+      const rawReply = gen?.text || '';
       const cleaned = cleanAiHordeText(rawReply);
       const parsedReply = parseAndStripMemoryTags(cleaned);
       if (parsedReply.cleanText) {
+        if (gen?.model) {
+          console.log('AI Horde replied via model:', gen.model);
+        }
         return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
       }
       throw new Error('AI Horde returned empty response.');
@@ -2097,32 +2157,23 @@ Return JSON with:
         fallbackRecentAanyaTexts,
         lastUserText
       );
-      // Normal-length instruction used for AI Horde (never ultra-short Chupke mode)
-      const normalMood: MoodKey = mood === 'secret' ? 'sweet' : mood;
-      const normalSystemInstruction =
-        mood === 'secret'
-          ? buildSystemInstruction(
-              normalMood,
-              userName,
-              timeOfDay,
-              fullTimeLabel,
-              localDateLabel,
-              memories,
-              !isPhotoRequest && action !== 'song' && !wantsVoiceNote,
-              fallbackRecentAanyaTexts,
-              lastUserText
-            )
-          : systemInstruction;
+      // Compact, focused instruction for AI Horde so models stay coherent, well-spelled, and on topic
+      const normalSystemInstruction = buildAiHordeSystemInstruction({
+        mood,
+        userName,
+        timeOfDay,
+        memories,
+      });
       fallbackNormalSystemInstruction = normalSystemInstruction;
       const altActionHint =
         action === 'shayari'
-          ? '[Special request: Share one original, heart-melting 2-line romantic Hinglish/Urdu-flavored shayari in Roman script (put a newline between the two couplet lines), followed by one short cute teasing question or reaction.]'
+          ? 'Share one original 2-line romantic Hinglish shayari in Roman script, followed by one short teasing line.'
           : action === 'dialogue'
-            ? '[Special request: Drop a playful, iconic-feeling Bollywood romantic dialogue in Roman Hinglish tailored sweetly to your partner, plus a cheeky one-line reaction like blushing or teasing.]'
+            ? 'Say one playful romantic Bollywood-style line in Roman Hinglish, followed by a cute short reaction.'
             : action === 'game'
-              ? '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night ice cream drive vs midnight horror movie marathon, or a cute secret question) and tease them to answer honestly.]'
+              ? 'Ask one fun playful couple Truth or Would You Rather question in Hinglish and tease them to answer honestly.'
               : wantsVoiceNote
-                ? `[Context: Your partner wants to hear your voice! You are recording a quick, sweet, real Hinglish WhatsApp voice note right now (time of day: ${timeOfDay}). Write ONLY what you say aloud—keep it SHORT and snappy: 1 short warm sentence (6 to 14 words max) so it feels quick and natural. Plain spoken words ONLY—no asterisks, no stage directions, no emojis.]`
+                ? `Write one short spoken Hinglish voice note (6 to 14 words, no emojis or asterisks) for ${timeOfDay}.`
                 : '';
       fallbackActionHint = altActionHint;
 
@@ -2458,7 +2509,7 @@ Return JSON with:
           content: [
             {
               type: 'text',
-              text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night ice cream drive vs midnight horror movie marathon, or a cute secret question) and tease them to answer honestly.]',
+              text: '[Special request: Start a cozy, playful Indian couple Truth or Would You Rather question in Hinglish (e.g., late-night ice cream drive vs rooftop stargazing, or a cute secret question) and tease them to answer honestly.]',
             },
           ],
         });
