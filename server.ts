@@ -485,7 +485,7 @@ async function createInteractionWithFallback(params: FallbackInteractionParams, 
       if (i > 0) {
         console.warn(`Switched chat to fallback model for this session: ${model}`);
       }
-      return result as { output_text?: string };
+      return { ...(result as { output_text?: string }), usedModel: model };
     } catch (err) {
       lastError = err;
       const status = extractApiErrorStatus(err);
@@ -1708,7 +1708,7 @@ async function callAiHordeChat(params: {
   messages: IncomingMessage[];
   extraUserHint?: string;
   timeoutMs?: number;
-}): Promise<{ replyText: string; extracted: string[] }> {
+}): Promise<{ replyText: string; extracted: string[]; model: string }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     apikey: getAiHordeApiKey(),
@@ -1783,10 +1783,11 @@ async function callAiHordeChat(params: {
       const cleaned = cleanAiHordeText(rawReply);
       const parsedReply = parseAndStripMemoryTags(cleaned);
       if (parsedReply.cleanText) {
-        if (gen?.model) {
-          console.log('AI Horde replied via model:', gen.model);
-        }
-        return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
+        return {
+          replyText: parsedReply.cleanText,
+          extracted: parsedReply.extracted,
+          model: gen?.model || 'aihorde-unknown',
+        };
       }
       throw new Error('AI Horde returned empty response.');
     }
@@ -1889,7 +1890,7 @@ async function callNoTrackChat(params: {
   messages: IncomingMessage[];
   extraUserHint?: string;
   timeoutMs?: number;
-}): Promise<{ replyText: string; extracted: string[] }> {
+}): Promise<{ replyText: string; extracted: string[]; model: string }> {
   const apiKey = getNoTrackApiKey();
   if (!apiKey) {
     throw new Error('notrack.ai API key is not configured.');
@@ -1942,8 +1943,11 @@ async function callNoTrackChat(params: {
     throw new Error('notrack.ai returned empty response after cleanup.');
   }
 
-  console.log('notrack.ai replied via model:', res.data?.model || model);
-  return { replyText: parsedReply.cleanText, extracted: parsedReply.extracted };
+  return {
+    replyText: parsedReply.cleanText,
+    extracted: parsedReply.extracted,
+    model: res.data?.model || model,
+  };
 }
 
 async function callAltProvidersChat(params: {
@@ -1952,7 +1956,7 @@ async function callAltProvidersChat(params: {
   extraUserHint?: string;
   allowAiHorde: boolean;
   label?: string;
-}): Promise<{ replyText: string; extracted: string[]; provider: 'notrack' | 'aihorde' } | null> {
+}): Promise<{ replyText: string; extracted: string[]; provider: 'notrack' | 'aihorde'; model: string } | null> {
   const ctx = params.label ? ` (${params.label})` : '';
 
   if (hasNoTrackConfigured()) {
@@ -1962,13 +1966,16 @@ async function callAltProvidersChat(params: {
         messages: params.messages,
         extraUserHint: params.extraUserHint,
       });
-      if (noTrackResult.replyText && !isModelRefusalText(noTrackResult.replyText)) {
+      if (noTrackResult.replyText) {
+        console.log(`[Chat Reply] provider=notrack model=${noTrackResult.model}${ctx}`);
         return { ...noTrackResult, provider: 'notrack' };
       }
-      console.warn(`notrack.ai refused or returned blank${ctx}; trying AI Horde.`);
+      console.warn(`[Chat Fallback] provider=notrack returned blank${ctx}; trying AI Horde.`);
     } catch (ntErr) {
-      console.error(`notrack.ai error${ctx}:`, extractApiErrorMessage(ntErr));
+      console.error(`[Chat Fallback] provider=notrack failed${ctx}:`, extractApiErrorMessage(ntErr));
     }
+  } else {
+    console.log(`[Chat Fallback] provider=notrack skipped (NOTRACK_API_KEY/OPENAI_API_KEY not set)${ctx}`);
   }
 
   if (params.allowAiHorde) {
@@ -1978,11 +1985,12 @@ async function callAltProvidersChat(params: {
         messages: params.messages,
         extraUserHint: params.extraUserHint,
       });
-      if (hordeResult.replyText && !isModelRefusalText(hordeResult.replyText)) {
+      if (hordeResult.replyText) {
+        console.log(`[Chat Reply] provider=aihorde model=${hordeResult.model}${ctx}`);
         return { ...hordeResult, provider: 'aihorde' };
       }
     } catch (ahErr) {
-      console.error(`AI Horde error${ctx}:`, extractApiErrorMessage(ahErr));
+      console.error(`[Chat Fallback] provider=aihorde failed${ctx}:`, extractApiErrorMessage(ahErr));
     }
   }
 
@@ -2569,6 +2577,7 @@ Return JSON with:
           const caption =
             !rawCaption || isModelRefusalText(rawCaption) ? defaultCaption : rawCaption;
 
+          console.log(`[Chat Reply] provider=gemini model=${interaction.usedModel} type=photo mode=${mood}`);
           res.json({
             reply: caption,
             ...basePhotoPayload,
@@ -2608,6 +2617,7 @@ Return JSON with:
           hasAdultKeyword(lastUserText, fallbackLibrary) &&
           customPhotos.some((p) => p.category === 'private')
         ) {
+          console.log(`[Chat Reply] provider=static-fallback model=fallbackReplies.json mode=adult`);
           res.json(
             buildChatFallbackPayload({
               library: fallbackLibrary,
@@ -2652,6 +2662,7 @@ Return JSON with:
           hasAdultKeyword(lastUserText, fallbackLibrary) &&
           customPhotos.some((p) => p.category === 'private')
         ) {
+          console.log(`[Chat Reply] provider=static-fallback model=fallbackReplies.json mode=${fallbackMood}`);
           res.json(
             buildChatFallbackPayload({
               library: fallbackLibrary,
@@ -2714,6 +2725,7 @@ Return JSON with:
           reply?: string;
         };
 
+        console.log(`[Chat Reply] provider=gemini model=${songInteraction.usedModel} type=song mode=${mood}`);
         res.json({
           reply:
             parsed.reply ||
@@ -2854,6 +2866,7 @@ Return JSON with:
             return;
           }
         }
+        console.log(`[Chat Reply] provider=static-fallback model=fallbackReplies.json mode=${fallbackMood}`);
         res.json({
           ...buildChatFallbackPayload({
             library: fallbackLibrary,
@@ -2872,6 +2885,7 @@ Return JSON with:
         return;
       }
 
+      console.log(`[Chat Reply] provider=gemini model=${interaction.usedModel} mode=${adultMode ? 'adult' : mood}`);
       res.json({
         reply: replyText,
         actionTag: action,
@@ -2916,6 +2930,7 @@ Return JSON with:
       }
 
       if (isSafetyOrAdult) {
+        console.log(`[Chat Reply] provider=static-fallback model=fallbackReplies.json mode=${fallbackMood}`);
         res.json(
           buildChatFallbackPayload({
             library: fallbackLibrary,
